@@ -9,9 +9,12 @@
  */
 
 import Database from 'better-sqlite3';
+import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+
+dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,11 +23,12 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 export const DATA_DIR = path.resolve(ROOT_DIR, 'data');
 export const CHAT_UPLOADS_DIR = path.join(DATA_DIR, 'chat_uploads');
 
-const resolvedDbPath = process.env.DB_PATH
-  ? path.isAbsolute(process.env.DB_PATH)
-    ? process.env.DB_PATH
-    : path.resolve(ROOT_DIR, process.env.DB_PATH)
-  : path.join(DATA_DIR, 'worldexaglobal.db');
+const rawDbPath = process.env.DB_PATH && String(process.env.DB_PATH).trim()
+  ? String(process.env.DB_PATH).trim()
+  : './data/worldexaglobal.db';
+const resolvedDbPath = path.isAbsolute(rawDbPath)
+  ? rawDbPath
+  : path.resolve(ROOT_DIR, rawDbPath);
 
 export const DB_FILE_PATH = resolvedDbPath;
 
@@ -1063,6 +1067,13 @@ export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [] }) =
   });
 
   tx();
+};
+
+export const closeDatabase = () => {
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.close();
+  } catch {}
 };
 
 export default db;

@@ -1,5 +1,6 @@
 /**
- * Entry point for TypeScript tsx execution
- * Loads and executes full-stack server.js
+ * TypeScript (tsx) Entry Point for Standalone Node.js VPS Server
  */
-import './server.js';
+import app from './server.app.js';
+
+export default app;

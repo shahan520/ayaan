@@ -14,11 +14,11 @@ export const InvitePage: React.FC<Props> = ({ onBack }) => {
 
   const code = currentUser?.inviteCode || currentUser?.uid || '925886';
 
-  // Requirement 2: Dynamically use current live window origin/domain (e.g., tradewebv.vercel.app)
+  // Dynamically use current live window origin/domain
   const currentOrigin =
     typeof window !== 'undefined' && window.location && window.location.origin
       ? window.location.origin
-      : 'https://tradewebv.vercel.app';
+      : 'https://worldexaglobal.com';
 
   const shareUrl = `${currentOrigin}/?code=${code}`;
 

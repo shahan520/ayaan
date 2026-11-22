@@ -1,5 +1,5 @@
 import { UserMonitoringRecord } from '../types';
-import { getApiUrl, RENDER_BACKEND_URL } from './apiConfig';
+import { getApiUrl } from './apiConfig';
 
 export const getMonitorWsUrl = (
   role: 'user' | 'admin',
@@ -15,24 +15,8 @@ export const getMonitorWsUrl = (
       ? String(import.meta.env.VITE_API_BASE_URL).trim().replace(/\/+$/, '')
       : '';
 
-  let httpBase = '';
-  if (envBase) {
-    httpBase = envBase;
-  } else if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host.endsWith('.run.app') ||
-      host.endsWith('.onrender.com')
-    ) {
-      httpBase = window.location.origin;
-    } else {
-      httpBase = RENDER_BACKEND_URL;
-    }
-  } else {
-    httpBase = RENDER_BACKEND_URL;
-  }
+  const httpBase =
+    envBase || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5000');
 
   const wsBase = httpBase.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
   return `${wsBase}/ws/monitor?${params.toString()}`;

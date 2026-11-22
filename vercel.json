@@ -1,6 +1,0 @@
-{
-  "rewrites": [
-    { "source": "/api/(.*)", "destination": "https://ayaan-1nm6.onrender.com/api/$1" },
-    { "source": "/(.*)", "destination": "/index.html" }
-  ]
-}

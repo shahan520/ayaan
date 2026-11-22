@@ -1,22 +1,6 @@
 import { ChatMessage, ChatThreadSummary } from '../types';
 
-const isSameOriginFullStackHost = (): boolean => {
-  if (typeof window === 'undefined') return false;
-  const host = window.location.hostname.toLowerCase();
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host.endsWith('.run.app') ||
-    host.endsWith('.scf.usercontent.goog') ||
-    host.endsWith('.googleusercontent.com') ||
-    host.endsWith('.onrender.com')
-  );
-};
-
 const getConfiguredApiBase = (): string => {
-  if (isSameOriginFullStackHost()) {
-    return '';
-  }
   if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) {
     return String(import.meta.env.VITE_API_BASE_URL).trim().replace(/\/+$/, '');
   }
