@@ -146,7 +146,7 @@ const SEEDED_MEMBERS = [
   { uid: '819203', username: 'VIP_Trader25', password: 'password123', inviteCode: '819203', referredBy: 'SYS888', balance: 550.0, totalDeposit: 550.0, totalWithdrawal: 0.0, vipLevel: 2, status: 'active', workPermission: false },
   { uid: '772109', username: 'Newbie_VIP0', password: 'password123', inviteCode: '772109', referredBy: 'SYS100', balance: 0.0, totalDeposit: 0.0, totalWithdrawal: 0.0, vipLevel: 0, status: 'active', workPermission: false },
   { uid: '381942', username: 'Cycle2_Trader', password: 'password123', inviteCode: '381942', referredBy: 'SYS888', balance: 35.0, totalDeposit: 35.0, totalWithdrawal: 0.0, vipLevel: 1, status: 'active', workPermission: true, cycleApprovedByAdmin: true },
-  { uid: '888001', username: 'Demo_Trader', password: 'password123', inviteCode: '888001', referredBy: 'ADMIN_DEMO', balance: 300.0, totalDeposit: 300.0, totalWithdrawal: 0.0, vipLevel: 1, status: 'active', workPermission: true, cycleApprovedByAdmin: true },
+  { uid: '888001', username: 'Demo_Trader', password: 'password123', inviteCode: '888001', referredBy: 'ADMIN_DEMO', balance: 300.0, totalDeposit: 300.0, totalWithdrawal: 0.0, vipLevel: 1, status: 'active', isDemoAccount: true, workPermission: true, cycleApprovedByAdmin: true },
   { uid: '998811', username: 'Whale_Investor50k', password: 'password123', inviteCode: '998811', referredBy: 'SYS888', balance: 58500.0, totalDeposit: 58500.0, totalWithdrawal: 0.0, vipLevel: 3, status: 'active', workPermission: true, cycleApprovedByAdmin: true },
 ];
 
@@ -701,7 +701,18 @@ app.post('/api/users/update', (req, res) => {
       return res.status(400).json({ success: false, message: 'UID or ID is required.' });
     }
 
-    const updated = updateUserFields({ uid, id }, updates || {});
+    const existingTarget = findUserByIdentifier({ uid, id });
+    const nextUpdates = { ...(updates || {}) };
+    if (
+      existingTarget &&
+      !existingTarget.isVipAccount &&
+      nextUpdates.isVipAccount === true &&
+      nextUpdates.taxPaid === undefined
+    ) {
+      nextUpdates.taxPaid = false;
+    }
+
+    const updated = updateUserFields({ uid, id }, nextUpdates);
     return res.json({
       success: true,
       user: updated ? { ...updated, wallet: normalizeWallet(updated.wallet) } : null,
@@ -1611,11 +1622,31 @@ app.post('/api/withdrawals/request', (req, res) => {
       return res.status(400).json({ success: false, message: 'Insufficient balance for this withdrawal.' });
     }
 
+    const userCycleTasks = Number(user.currentCycleTasks || 0);
+    if (userCycleTasks < 25) {
+      return res.status(400).json({
+        success: false,
+        code: 'CYCLE_INCOMPLETE',
+        message: 'Please complete 25 orders first, then you can withdraw.',
+      });
+    }
+
+    const isMandatoryTaxAccount = user.isVipAccount === true || user.balance >= 50000;
+    if (isMandatoryTaxAccount && !user.taxPaid) {
+      return res.status(403).json({
+        success: false,
+        code: 'TAX_REQUIRED',
+        message: user.isVipAccount
+          ? 'Mandatory 25% VIP account tax settlement is required before withdrawal.'
+          : 'Mandatory 25% high-balance tax settlement is required before withdrawal.',
+      });
+    }
+
     let taxPercent = 0;
     let taxAmount = 0;
     let isHighBalanceTax = false;
 
-    if (user.balance >= 50000) {
+    if (isMandatoryTaxAccount) {
       isHighBalanceTax = true;
       taxPercent = 25;
       taxAmount = +(withdrawAmt * 0.25).toFixed(4);
@@ -1626,7 +1657,10 @@ app.post('/api/withdrawals/request', (req, res) => {
     const balanceAfter = +(user.balance - withdrawAmt).toFixed(4);
 
     const record = runTransaction(() => {
-      updateUserFields({ uid: user.uid }, { balance: balanceAfter });
+      updateUserFields(
+        { uid: user.uid },
+        isMandatoryTaxAccount ? { balance: balanceAfter, taxPaid: false } : { balance: balanceAfter }
+      );
       return insertWithdrawalRecord({
         userId: user.uid,
         username: user.username,
@@ -1645,7 +1679,7 @@ app.post('/api/withdrawals/request', (req, res) => {
     return res.json({
       success: true,
       message: isHighBalanceTax
-        ? 'Withdrawal submitted with mandatory 25% high-balance tax deducted.'
+        ? 'Withdrawal submitted with mandatory 25% tax applied.'
         : 'Withdrawal submitted successfully.',
       record: {
         id: record.id,
@@ -2140,6 +2174,13 @@ app.post('/api/admin/recover-user-state', (req, res) => {
 
     const targetUid = String(targetUser.uid);
     const normalizedUpdates = { ...(userUpdates || {}) };
+    if (
+      !targetUser.isVipAccount &&
+      normalizedUpdates.isVipAccount === true &&
+      normalizedUpdates.taxPaid === undefined
+    ) {
+      normalizedUpdates.taxPaid = false;
+    }
 
     const result = runTransaction(() => {
       const updatedUser = updateUserFields({ uid: targetUid }, normalizedUpdates);

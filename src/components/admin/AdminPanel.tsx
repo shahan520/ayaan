@@ -1180,16 +1180,19 @@ export const AdminPanel: React.FC = () => {
                             <span className="text-slate-600">·</span>
                             <span className="text-slate-500 font-sans truncate">{user.createdAt.substring(0, 10)}</span>
                           </div>
-                          {user.isDemoAccount && (
-                            <div className="mt-0.5 space-y-0.5">
-                              <span className="text-[9px] font-mono text-cyan-400 block truncate max-w-[155px]" title={user.demoWalletAddress}>
-                                {user.demoWalletAddress ? `${user.demoWalletAddress.substring(0, 6)}...${user.demoWalletAddress.substring(user.demoWalletAddress.length - 5)}` : 'Pool'}
-                              </span>
-                              <span className="text-[9px] text-cyan-300/90 font-bold block">
-                                Combos: #9, #14, #19, #24
-                              </span>
-                            </div>
-                          )}
+                          {user.isDemoAccount && (() => {
+                            const activeDemoAddr = user.wallet?.walletAddress || user.demoWalletAddress || '';
+                            return (
+                              <div className="mt-0.5 space-y-0.5">
+                                <span className="text-[9px] font-mono text-cyan-400 block truncate max-w-[155px]" title={activeDemoAddr || 'No Wallet Bound'}>
+                                  {activeDemoAddr ? `${activeDemoAddr.substring(0, 6)}...${activeDemoAddr.substring(activeDemoAddr.length - 5)}` : 'No Wallet Bound'}
+                                </span>
+                                <span className="text-[9px] text-cyan-300/90 font-bold block">
+                                  Combos: #9, #14, #19, #24
+                                </span>
+                              </div>
+                            );
+                          })()}
                           <div className="flex flex-wrap gap-1 mt-1">
                             {user.isVipAccount && (
                               <span className="px-1 py-0.2 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40 text-[9px] font-bold">
@@ -1214,14 +1217,14 @@ export const AdminPanel: React.FC = () => {
                                 </span>
                               );
                             })()}
-                            {user.balance >= 50000 && (
+                            {(user.isVipAccount || user.balance >= 50000) && (
                               user.taxPaid ? (
                                 <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold">
                                   ✓ Tax OK
                                 </span>
                               ) : (
                                 <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-bold">
-                                  ⚠ 25% Tax (${(user.balance * 0.25).toFixed(0)})
+                                  ⚠ 25% Tax (${(user.balance * 0.25).toFixed(2)})
                                 </span>
                               )
                             )}
@@ -1469,8 +1472,8 @@ export const AdminPanel: React.FC = () => {
                               )}
                             </button>
 
-                            {/* Clear Tax Button if balance >= 50k and not paid */}
-                            {user.balance >= 50000 && !user.taxPaid && (
+                            {/* Clear Tax Button if VIP or balance >= 50k and not paid */}
+                            {(user.isVipAccount || user.balance >= 50000) && !user.taxPaid && (
                               <button
                                 onClick={() => {
                                   if (!hasPermission('can_manage_users')) {
@@ -3893,9 +3896,9 @@ export const AdminPanel: React.FC = () => {
                   type="button"
                   onClick={() => {
                     requestConfirmation({
-                      title: 'Reset & Unlock Bound Wallet?',
-                      description: `Are you sure you want to reset and unlock the bound TRC-20 wallet for ${walletModalUser.username} (UID: ${walletModalUser.uid})? Click Confirm to proceed.`,
-                      confirmLabel: 'Confirm Reset Wallet',
+                      title: walletModalUser.isDemoAccount ? 'Remove Demo TRC-20 Address?' : 'Reset & Unlock Bound Wallet?',
+                      description: `Are you sure you want to remove the bound TRC-20 wallet for ${walletModalUser.username} (UID: ${walletModalUser.uid})? Click Confirm to proceed.`,
+                      confirmLabel: walletModalUser.isDemoAccount ? 'Confirm Remove Address' : 'Confirm Reset Wallet',
                       variant: 'danger',
                       onConfirm: () => {
                         const res = resetUserWallet(walletModalUser.id);
@@ -3907,7 +3910,7 @@ export const AdminPanel: React.FC = () => {
                   className="w-full mt-1 py-2 px-3 bg-rose-900/80 hover:bg-rose-800 text-rose-100 text-xs font-bold rounded-xl transition-colors border border-rose-700 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset & Unlock Address</span>
+                  <span>{walletModalUser.isDemoAccount ? 'Remove / Clear TRC-20 Address' : 'Reset & Unlock Address'}</span>
                 </button>
               </div>
             )}

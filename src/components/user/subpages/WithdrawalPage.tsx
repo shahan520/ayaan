@@ -41,9 +41,13 @@ export const WithdrawalPage: React.FC<Props> = ({
     systemConfig,
     submitWithdrawal,
     bindWallet,
+    removeWallet,
     setWithdrawalPassword,
     addCompletedTasks,
   } = useApp();
+
+  const isDemoAccount =
+    currentUser?.isDemoAccount === true || currentUser?.referredBy === 'ADMIN_DEMO';
 
   const currentCycleTasks = currentUser?.currentCycleTasks ?? 0;
   const hasWallet = Boolean(
@@ -57,10 +61,22 @@ export const WithdrawalPage: React.FC<Props> = ({
 
   // Account lock & tax condition checks
   const isAccountLocked = !!currentUser?.isLockedAccount;
-  const isTaxPending = (currentUser?.balance ?? 0) >= 50000 && !currentUser?.taxPaid;
+  const isCycleCompleted = currentCycleTasks >= 25;
+  const isTaxPending =
+    isCycleCompleted &&
+    (Boolean(currentUser?.isVipAccount) || (currentUser?.balance ?? 0) >= 50000) &&
+    !currentUser?.taxPaid;
 
   const [showLockedModal, setShowLockedModal] = useState<boolean>(isAccountLocked);
   const [showTaxModal, setShowTaxModal] = useState<boolean>(!isAccountLocked && isTaxPending);
+
+  React.useEffect(() => {
+    if (!isAccountLocked && isTaxPending) {
+      setShowTaxModal(true);
+    } else if (!isCycleCompleted) {
+      setShowTaxModal(false);
+    }
+  }, [isAccountLocked, isTaxPending, isCycleCompleted]);
 
   // Required Withdrawal Workflow Order:
   // a) If withdrawal password is NOT set -> Prompt 6-digit withdrawal password first (Step 3)
@@ -183,17 +199,20 @@ export const WithdrawalPage: React.FC<Props> = ({
       return;
     }
 
-    // Rule 2: Mandatory Recurring 25% Tax Check (>= 50,000 USDT Balance)
-    // Whenever balance is 50,000 USDT or above, 25% tax check is triggered every single time without exception.
-    if ((currentUser?.balance ?? 0) >= 50000 && !currentUser?.taxPaid) {
-      setShowTaxModal(true);
+    // Rule 2: Incomplete Cycle Withdrawal Restriction (< 25 tasks in active work cycle)
+    // Always enforce 25 completed orders first before triggering any Mandatory Tax Notice.
+    if ((currentUser?.currentCycleTasks ?? 0) < 25) {
+      setWithdrawError('Please complete 25 orders first, then you can withdraw.');
+      setShowTaskModal(true);
       return;
     }
 
-    // Rule 3: Incomplete Cycle Withdrawal Restriction (< 25 tasks in active work cycle)
-    if ((currentUser?.currentCycleTasks ?? 0) < 25) {
-      setWithdrawError('Please complete all 25 orders in your current task cycle before initiating a withdrawal.');
-      setShowTaskModal(true);
+    // Rule 3: Mandatory Recurring 25% Tax Check (VIP Accounts or >= 50,000 USDT Balance, after 25 orders completed)
+    if (
+      (Boolean(currentUser?.isVipAccount) || (currentUser?.balance ?? 0) >= 50000) &&
+      !currentUser?.taxPaid
+    ) {
+      setShowTaxModal(true);
       return;
     }
 
@@ -237,9 +256,10 @@ export const WithdrawalPage: React.FC<Props> = ({
         setShowTaxModal(true);
       } else if (
         res.message === 'TASK_COUNT_BELOW_25' ||
+        res.message === 'Please complete 25 orders first, then you can withdraw.' ||
         res.message === 'Please complete all 25 orders in your current task cycle before initiating a withdrawal.'
       ) {
-        setWithdrawError('Please complete all 25 orders in your current task cycle before initiating a withdrawal.');
+        setWithdrawError('Please complete 25 orders first, then you can withdraw.');
         setShowTaskModal(true);
       } else if (res.message === 'NO_WITHDRAWAL_PASSWORD_SET') {
         setCurrentStep(3);
@@ -582,11 +602,37 @@ export const WithdrawalPage: React.FC<Props> = ({
                     {currentUser.wallet.protocol}
                   </span>
                 </div>
-                {/* ADMIN-ONLY TRC-20 ADDRESS RESET: Direct client change button removed */}
-                <div className="flex items-center gap-1 text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
-                  <Lock className="w-3 h-3 text-slate-500" />
-                  <span>Locked</span>
-                </div>
+                {isDemoAccount ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWalletName(currentUser.wallet?.walletName || 'TRC-20 Wallet');
+                        setAccountName(currentUser.wallet?.accountName || currentUser.username);
+                        setWalletAddress(currentUser.wallet?.walletAddress || '');
+                        setProtocol(currentUser.wallet?.protocol || 'TRC-20');
+                        setWalletError('');
+                        setCurrentStep(2);
+                      }}
+                      className="text-[10px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 px-2.5 py-0.5 rounded-full border border-amber-200 cursor-pointer"
+                    >
+                      Change
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeWallet()}
+                      className="text-[10px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 px-2.5 py-0.5 rounded-full border border-rose-200 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  /* ADMIN-ONLY TRC-20 ADDRESS RESET: Direct client change button removed */
+                  <div className="flex items-center gap-1 text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
+                    <Lock className="w-3 h-3 text-slate-500" />
+                    <span>Locked</span>
+                  </div>
+                )}
               </div>
               <p className="font-mono text-xs text-[#000000] font-semibold break-all bg-slate-50 p-2 rounded-xl border border-slate-200">
                 {currentUser.wallet.walletAddress}
@@ -595,23 +641,25 @@ export const WithdrawalPage: React.FC<Props> = ({
                 <span>Account: {currentUser.wallet.accountName}</span>
                 <span>Bound: {(currentUser.wallet.boundAt || '').substring(0, 10)}</span>
               </div>
-              <div className="pt-1 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
-                <span className="flex items-center gap-1">
-                  <Lock className="w-2.5 h-2.5 text-slate-400" />
-                  Address locked for security
-                </span>
-                {onNavigateToService ? (
-                  <button
-                    type="button"
-                    onClick={onNavigateToService}
-                    className="text-amber-800 hover:underline font-semibold cursor-pointer"
-                  >
-                    Need reset? Contact Service
-                  </button>
-                ) : (
-                  <span className="text-slate-400">Contact Admin to reset</span>
-                )}
-              </div>
+              {!isDemoAccount && (
+                <div className="pt-1 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
+                  <span className="flex items-center gap-1">
+                    <Lock className="w-2.5 h-2.5 text-slate-400" />
+                    Address locked for security
+                  </span>
+                  {onNavigateToService ? (
+                    <button
+                      type="button"
+                      onClick={onNavigateToService}
+                      className="text-amber-800 hover:underline font-semibold cursor-pointer"
+                    >
+                      Need reset? Contact Service
+                    </button>
+                  ) : (
+                    <span className="text-slate-400">Contact Admin to reset</span>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <button
@@ -921,7 +969,9 @@ export const WithdrawalPage: React.FC<Props> = ({
           <div>
             <h3 className="font-black text-[#000000] text-lg">Mandatory Tax Notice</h3>
             <span className="inline-block mt-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] uppercase tracking-wider border border-amber-300">
-              Recurring 25% Statutory Tax Required
+              {currentUser?.isVipAccount
+                ? 'VIP Account · Mandatory 25% Tax Required'
+                : 'Recurring 25% Statutory Tax Required'}
             </span>
           </div>
 
@@ -1007,7 +1057,7 @@ export const WithdrawalPage: React.FC<Props> = ({
           <div>
             <h3 className="font-black text-[#000000] text-lg">Task Cycle Incomplete</h3>
             <p className="text-sm font-black text-[#7a0a14] mt-2 px-2 leading-snug">
-              Please complete all 25 orders in your current task cycle before initiating a withdrawal.
+              Please complete 25 orders first, then you can withdraw.
             </p>
           </div>
 

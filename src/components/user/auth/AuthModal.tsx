@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   Eye,
   EyeOff,
+  Headphones,
   Lock,
   Shield,
   User,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import React, { useState } from 'react';
 import { useApp } from '../../../context/AppContext';
+import { GuestSupportChatModal, GuestSupportMode } from './GuestSupportChatModal';
 
 interface Props {
   isOpen: boolean;
@@ -81,6 +83,13 @@ export const AuthModal: React.FC<Props> = ({
   }, []);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [supportModalMode, setSupportModalMode] = useState<GuestSupportMode>('support');
+
+  const openSupportChat = (targetMode: GuestSupportMode) => {
+    setSupportModalMode(targetMode);
+    setSupportModalOpen(true);
+  };
 
   if (!isOpen) return null;
 
@@ -264,9 +273,18 @@ export const AuthModal: React.FC<Props> = ({
 
               {/* Password field */}
               <div>
-                <label className="text-xs font-semibold text-slate-400 block mb-1.5">
-                  Password
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1.5">
+                  <label className="text-xs font-semibold text-slate-400">
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => openSupportChat('recovery')}
+                    className="text-[11px] font-semibold text-[#e08920] hover:text-[#cf7b19] hover:underline transition-colors cursor-pointer"
+                  >
+                    Forgot Password? Contact Customer Service
+                  </button>
+                </div>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
                     <Lock className="w-4 h-4 text-slate-400" />
@@ -309,6 +327,18 @@ export const AuthModal: React.FC<Props> = ({
                   className="text-[#e08920] font-bold hover:underline cursor-pointer"
                 >
                   Register
+                </button>
+              </div>
+
+              {/* Customer Service Entry */}
+              <div className="pt-0.5 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => openSupportChat('support')}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-amber-50/70 border border-slate-200 hover:border-amber-300 text-xs font-semibold text-slate-600 hover:text-[#b45309] transition-colors cursor-pointer"
+                >
+                  <Headphones className="w-3.5 h-3.5 text-[#e08920]" />
+                  <span>Customer Service</span>
                 </button>
               </div>
             </form>
@@ -432,11 +462,31 @@ export const AuthModal: React.FC<Props> = ({
                   Login
                 </button>
               </div>
+
+              {/* Customer Service Entry */}
+              <div className="pt-0.5 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => openSupportChat('support')}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-amber-50/70 border border-slate-200 hover:border-amber-300 text-xs font-semibold text-slate-600 hover:text-[#b45309] transition-colors cursor-pointer"
+                >
+                  <Headphones className="w-3.5 h-3.5 text-[#e08920]" />
+                  <span>Customer Service</span>
+                </button>
+              </div>
             </form>
           )}
         </div>
         </div>
       </div>
+
+      {/* Pre-login Customer Service & Password Recovery Chat Modal */}
+      <GuestSupportChatModal
+        isOpen={supportModalOpen}
+        onClose={() => setSupportModalOpen(false)}
+        initialMode={supportModalMode}
+        prefillIdentifier={mode === 'login' ? loginIdentifier : regUsername}
+      />
     </div>
   );
 };

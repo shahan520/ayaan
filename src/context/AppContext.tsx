@@ -67,6 +67,7 @@ interface AppContextType {
   updateUserAvatar: (avatarUrl: string) => void;
   setWithdrawalPassword: (password: string) => { success: boolean; message?: string };
   bindWallet: (wallet: Omit<UserWallet, 'boundAt'>) => { success: boolean; message?: string };
+  removeWallet: () => { success: boolean; message?: string };
   submitDeposit: (
     amount: number,
     txid: string,
@@ -573,6 +574,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 cycleApprovedByAdmin: remoteUser.cycleApprovedByAdmin === true,
                 isVipAccount: remoteUser.isVipAccount === true,
                 isLockedAccount: remoteUser.isLockedAccount === true,
+                isDemoAccount: remoteUser.isDemoAccount === true || remoteUser.referredBy === 'ADMIN_DEMO',
                 customCombos: Array.isArray(remoteUser.customCombos) ? remoteUser.customCombos : [],
                 cycleNumber: typeof remoteUser.cycleNumber === 'number' && remoteUser.cycleNumber >= 1 ? remoteUser.cycleNumber : 1,
               };
@@ -612,6 +614,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   existing.cycleApprovedByAdmin !== normalizedRemote.cycleApprovedByAdmin ||
                   existing.isVipAccount !== normalizedRemote.isVipAccount ||
                   existing.isLockedAccount !== normalizedRemote.isLockedAccount ||
+                  Boolean(existing.isDemoAccount) !== Boolean(normalizedRemote.isDemoAccount) ||
                   existing.currentCycleTasks !== normalizedRemote.currentCycleTasks ||
                   existing.completedTasksCount !== normalizedRemote.completedTasksCount ||
                   existing.todayOrdersCount !== normalizedRemote.todayOrdersCount ||
@@ -1226,21 +1229,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       users.find((u) => u.id === currentUser.id || String(u.uid) === String(currentUser.uid)) ||
       currentUser;
 
-    // Respect Admin account lock flag
-    if (latestUser.isLockedAccount === true) {
+    const isDemo = latestUser.isDemoAccount === true || latestUser.referredBy === 'ADMIN_DEMO';
+
+    // Respect Admin account lock flag for regular accounts (never block demo accounts)
+    if (latestUser.isLockedAccount === true && !isDemo) {
       return {
         success: false,
         message: 'Your account is locked by Administrator. Please contact Customer Service.',
       };
     }
 
-    // Security Lock: Only lock if a valid wallet address was genuinely bound previously
+    // Security Lock: Only lock regular (non-demo) accounts if a valid wallet address was genuinely bound previously
     const hasExistingBoundAddress = Boolean(
       latestUser.wallet &&
       typeof latestUser.wallet.walletAddress === 'string' &&
       latestUser.wallet.walletAddress.trim().length > 0
     );
-    if (hasExistingBoundAddress) {
+    if (hasExistingBoundAddress && !isDemo) {
       return {
         success: false,
         message: 'Receiving address is locked for security. Please contact Customer Service or Admin to reset.',
@@ -1266,11 +1271,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUsers((prev) =>
       prev.map((u) =>
         u.id === latestUser.id || String(u.uid) === String(latestUser.uid)
-          ? { ...u, wallet: boundWallet }
+          ? {
+              ...u,
+              wallet: boundWallet,
+              ...(isDemo ? { demoWalletAddress: trimmedAddress } : {}),
+            }
           : u
       )
     );
     return { success: true, message: 'Wallet bound successfully!' };
+  };
+
+  const removeWallet = () => {
+    if (!currentUser) return { success: false, message: 'No user logged in.' };
+
+    const latestUser =
+      users.find((u) => u.id === currentUser.id || String(u.uid) === String(currentUser.uid)) ||
+      currentUser;
+
+    const isDemo = latestUser.isDemoAccount === true || latestUser.referredBy === 'ADMIN_DEMO';
+    if (!isDemo) {
+      return {
+        success: false,
+        message: 'Receiving address is locked for security. Please contact Customer Service or Admin to reset.',
+      };
+    }
+
+    syncUserUpdateToBackend(latestUser.uid, { wallet: null });
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === latestUser.id || String(u.uid) === String(latestUser.uid)
+          ? {
+              ...u,
+              wallet: null,
+              demoWalletAddress: undefined,
+            }
+          : u
+      )
+    );
+    return { success: true, message: 'TRC-20 wallet address removed successfully.' };
   };
 
   // --------------------------------------------------------------------------
@@ -1343,24 +1382,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    // RULE: Mandatory Recurring 25% Tax Check (>= 50,000 USDT Balance)
-    // Whenever a user's account balance is 50,000 USDT or above at the time of a withdrawal request,
-    // a mandatory 25% tax/fee check is triggered every single time without exception.
-    if (currentUser.balance >= 50000 && !currentUser.taxPaid) {
-      return {
-        success: false,
-        message: 'TAX_REQUIRED',
-      };
-    }
-
     // RULE: Incomplete Cycle Withdrawal Restriction
-    // When a user requests a withdrawal, check if they have completed all 25 tasks in their active work cycle.
-    // If total tasks completed in the current cycle is less than 25 (e.g., 24/25 tasks), BLOCK the withdrawal transaction.
+    // Check that all 25 tasks in the active work cycle are completed BEFORE checking Mandatory Tax.
     const currentCycleTasks = currentUser.currentCycleTasks ?? 0;
     if (currentCycleTasks < 25) {
       return {
         success: false,
-        message: 'Please complete all 25 orders in your current task cycle before initiating a withdrawal.',
+        message: 'Please complete 25 orders first, then you can withdraw.',
+      };
+    }
+
+    // RULE: Mandatory Recurring 25% Tax Check (VIP Accounts or >= 50,000 USDT Balance)
+    // Triggered after completing all 25 orders whenever account is VIP or balance >= 50,000 USDT.
+    if ((currentUser.isVipAccount || currentUser.balance >= 50000) && !currentUser.taxPaid) {
+      return {
+        success: false,
+        message: 'TAX_REQUIRED',
       };
     }
 
@@ -2279,9 +2316,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!target) return { success: false, message: 'User not found.' };
 
     const nextVip = !target.isVipAccount;
-    syncUserUpdateToBackend(target.uid, { isVipAccount: nextVip });
+    const vipUpdates: Partial<User> = nextVip
+      ? { isVipAccount: true, taxPaid: false }
+      : { isVipAccount: false };
+    syncUserUpdateToBackend(target.uid, vipUpdates);
     setUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, isVipAccount: nextVip } : u))
+      prev.map((u) => (u.id === userId ? { ...u, ...vipUpdates } : u))
     );
 
     logAuditAction(
@@ -3057,9 +3097,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const oldAddr = target.wallet?.walletAddress || 'None';
 
+    const isDemo = target.isDemoAccount === true || target.referredBy === 'ADMIN_DEMO';
     syncUserUpdateToBackend(target.uid, { wallet: null });
     setUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, wallet: null } : u))
+      prev.map((u) =>
+        u.id === userId
+          ? { ...u, wallet: null, ...(isDemo ? { demoWalletAddress: undefined } : {}) }
+          : u
+      )
     );
 
     logAuditAction(
@@ -3089,17 +3134,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, message: 'Invalid TRC-20 address. Must start with "T" and be at least 30 characters.' };
     }
 
+    const trimmedAddr = data.walletAddress.trim();
     const updatedWallet: UserWallet = {
       walletName: data.walletName || target.wallet?.walletName || 'TRC-20 Wallet',
       protocol: data.protocol || 'TRC-20',
-      walletAddress: data.walletAddress.trim(),
+      walletAddress: trimmedAddr,
       accountName: data.accountName || target.wallet?.accountName || target.username,
       boundAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
     };
 
+    const isDemo = target.isDemoAccount === true || target.referredBy === 'ADMIN_DEMO';
     syncUserUpdateToBackend(target.uid, { wallet: updatedWallet });
     setUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, wallet: updatedWallet } : u))
+      prev.map((u) =>
+        u.id === userId
+          ? {
+              ...u,
+              wallet: updatedWallet,
+              ...(isDemo ? { demoWalletAddress: trimmedAddr } : {}),
+            }
+          : u
+      )
     );
 
     logAuditAction(
@@ -3404,7 +3459,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customCombos: [],
     };
 
+    pendingUserMutationAt.current[String(newUid)] = Date.now();
     setUsers((prev) => [demoUser, ...prev]);
+
+    try {
+      fetch(getApiUrl('/api/users/sync'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: demoUser }),
+      }).catch(() => {});
+    } catch {}
 
     logAuditAction(
       'CREATE_DEMO_ACCOUNT',
@@ -3522,6 +3586,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     else if (cleanBalance >= 499) vip = 2;
     else if (cleanBalance >= 20) vip = 1;
 
+    const newlyUpgradedToVip = !target.isVipAccount && params.isVipAccount;
+
     const userUpdates: Partial<User> = {
       balance: cleanBalance,
       vipLevel: vip,
@@ -3534,6 +3600,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cycleApprovedByAdmin: cleanCycleTasks < 25,
       workPermission: params.workPermission,
       isVipAccount: params.isVipAccount,
+      ...(newlyUpgradedToVip ? { taxPaid: false } : {}),
       comboOrderStep: cleanComboStep,
       customCombos: params.customCombos,
     };
@@ -3759,6 +3826,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateUserAvatar,
         setWithdrawalPassword,
         bindWallet,
+        removeWallet,
         submitDeposit,
         submitWithdrawal,
         addCompletedTasks,

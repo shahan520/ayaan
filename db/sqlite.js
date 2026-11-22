@@ -302,7 +302,7 @@ const rowToUser = (row) => {
     comboOrderStep: Number(row.comboOrderStep || 14),
     cycleStartBalance: typeof row.cycleStartBalance === 'number' ? row.cycleStartBalance : 30,
     customCombos: Array.isArray(customCombos) ? customCombos : [],
-    isDemoAccount: row.isDemoAccount === 1,
+    isDemoAccount: row.isDemoAccount === 1 || row.referredBy === 'ADMIN_DEMO',
     createdAt: row.createdAt || '',
     updatedAt: row.updatedAt || '',
   };
