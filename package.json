@@ -4,8 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "NODE_ENV=development PORT=3000 node server.js",
-    "build": "vite build",
+    "dev": "NODE_ENV=development PORT=3000 node server.js --dev",
+    "build": "node scripts/build-lite.mjs",
+    "build:lite": "node scripts/build-lite.mjs",
+    "build:vite": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "start": "NODE_ENV=production node server.js",

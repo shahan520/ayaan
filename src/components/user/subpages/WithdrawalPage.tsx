@@ -112,6 +112,7 @@ export const WithdrawalPage: React.FC<Props> = ({
   const [withdrawalPasswordInput, setWithdrawalPasswordInput] = useState<string>('');
   const [withdrawError, setWithdrawError] = useState<string>('');
   const [withdrawSuccess, setWithdrawSuccess] = useState<boolean>(false);
+  const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState<boolean>(false);
 
   // --------------------------------------------------------------------------
   // STEP 2 SUBMIT: Bind E-Wallet
@@ -188,10 +189,10 @@ export const WithdrawalPage: React.FC<Props> = ({
   // --------------------------------------------------------------------------
   // STEP 4 SUBMIT: Process Withdrawal
   // --------------------------------------------------------------------------
-  const handleWithdraw = (e: React.FormEvent) => {
+  const handleWithdraw = async (e: React.FormEvent) => {
     e.preventDefault();
     setWithdrawError('');
-    if (!currentUser) return;
+    if (!currentUser || isSubmittingWithdrawal) return;
 
     // Rule 1: Account Lock Check
     if (currentUser.isLockedAccount) {
@@ -246,28 +247,33 @@ export const WithdrawalPage: React.FC<Props> = ({
       return;
     }
 
-    const res = submitWithdrawal(num, withdrawalPasswordInput);
-    if (res.success) {
-      setWithdrawSuccess(true);
-    } else {
-      if (res.message === 'ACCOUNT_LOCKED') {
-        setShowLockedModal(true);
-      } else if (res.message === 'TAX_REQUIRED') {
-        setShowTaxModal(true);
-      } else if (
-        res.message === 'TASK_COUNT_BELOW_25' ||
-        res.message === 'Please complete 25 orders first, then you can withdraw.' ||
-        res.message === 'Please complete all 25 orders in your current task cycle before initiating a withdrawal.'
-      ) {
-        setWithdrawError('Please complete 25 orders first, then you can withdraw.');
-        setShowTaskModal(true);
-      } else if (res.message === 'NO_WITHDRAWAL_PASSWORD_SET') {
-        setCurrentStep(3);
-      } else if (res.message === 'NO_WALLET_SET') {
-        setCurrentStep(2);
+    setIsSubmittingWithdrawal(true);
+    try {
+      const res = await submitWithdrawal(num, withdrawalPasswordInput);
+      if (res.success) {
+        setWithdrawSuccess(true);
       } else {
-        setWithdrawError(res.message || 'Withdrawal failed.');
+        if (res.message === 'ACCOUNT_LOCKED') {
+          setShowLockedModal(true);
+        } else if (res.message === 'TAX_REQUIRED') {
+          setShowTaxModal(true);
+        } else if (
+          res.message === 'TASK_COUNT_BELOW_25' ||
+          res.message === 'Please complete 25 orders first, then you can withdraw.' ||
+          res.message === 'Please complete all 25 orders in your current task cycle before initiating a withdrawal.'
+        ) {
+          setWithdrawError('Please complete 25 orders first, then you can withdraw.');
+          setShowTaskModal(true);
+        } else if (res.message === 'NO_WITHDRAWAL_PASSWORD_SET') {
+          setCurrentStep(3);
+        } else if (res.message === 'NO_WALLET_SET') {
+          setCurrentStep(2);
+        } else {
+          setWithdrawError(res.message || 'Withdrawal failed.');
+        }
       }
+    } finally {
+      setIsSubmittingWithdrawal(false);
     }
   };
 
@@ -871,9 +877,10 @@ export const WithdrawalPage: React.FC<Props> = ({
             {/* Red / Burgundy Theme Primary Button */}
             <button
               type="submit"
-              className="w-full py-3.5 bg-[#7a0a14] hover:bg-[#5e070e] active:scale-[0.99] text-white font-black text-sm rounded-xl transition-all shadow-md cursor-pointer"
+              disabled={isSubmittingWithdrawal}
+              className="w-full py-3.5 bg-[#7a0a14] hover:bg-[#5e070e] disabled:opacity-60 disabled:cursor-not-allowed active:scale-[0.99] text-white font-black text-sm rounded-xl transition-all shadow-md cursor-pointer"
             >
-              Withdraw now
+              {isSubmittingWithdrawal ? 'Submitting...' : 'Withdraw now'}
             </button>
           </form>
         )}

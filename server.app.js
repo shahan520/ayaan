@@ -36,8 +36,12 @@ import {
   clearIncompleteOrdersForUser,
   getComboRules,
   replaceComboRulesForUser,
+  getAllWithdrawals,
+  getWithdrawalsByUser,
+  getWithdrawalById,
   getWithdrawalsForUser,
   insertWithdrawalRecord,
+  upsertWithdrawalRecord,
   getChatMessages,
   findChatMessageById,
   insertChatMessage,
@@ -298,9 +302,98 @@ const SEEDED_DEPOSITS = [
   },
 ];
 
+const SEEDED_WITHDRAWALS = [
+  {
+    id: 'wd_201',
+    userId: 'user_1',
+    userUid: '925886',
+    username: 'Hanif8989',
+    amount: 80.0,
+    feePercent: 15,
+    feeAmount: 12.0,
+    netAmount: 68.0,
+    currency: 'USDT',
+    protocol: 'TRC-20',
+    walletAddress: 'TYDzsYUEpvnYmQk4zGP9sWWcTEd36mDksB',
+    status: 'completed',
+    createdAt: '2026-02-13 18:00:00',
+    reviewedAt: '2026-02-13 18:20:00',
+    reviewedBy: 'sub_finance',
+  },
+  {
+    id: 'wd_202',
+    userId: 'user_3',
+    userUid: '637184',
+    username: 'Marcus_T',
+    amount: 30.0,
+    feePercent: 15,
+    feeAmount: 4.5,
+    netAmount: 25.5,
+    currency: 'USDT',
+    protocol: 'TRC-20',
+    walletAddress: 'TPL6q7A2Z9vT3f84xM7Q6e8a1B5c3E7g9J',
+    status: 'completed',
+    createdAt: '2026-02-21 01:15:20',
+    reviewedAt: '2026-02-21 01:20:00',
+    reviewedBy: 'sub_finance',
+  },
+  {
+    id: 'wd_203',
+    userId: 'user_2',
+    userUid: '418290',
+    username: 'Elena_Crypto',
+    amount: 150.0,
+    feePercent: 15,
+    feeAmount: 22.5,
+    netAmount: 127.5,
+    currency: 'USDT',
+    protocol: 'TRC-20',
+    walletAddress: 'TYDzsYUEpvnYmQk4zGP9sWWcTEd36mDksB',
+    status: 'completed',
+    createdAt: '2026-02-15 14:00:00',
+    reviewedAt: '2026-02-15 14:15:00',
+    reviewedBy: 'admin',
+  },
+  {
+    id: 'wd_204',
+    userId: 'user_l2_1',
+    userUid: '529104',
+    username: 'Lucas_Defi',
+    amount: 60.0,
+    feePercent: 15,
+    feeAmount: 9.0,
+    netAmount: 51.0,
+    currency: 'USDT',
+    protocol: 'TRC-20',
+    walletAddress: 'TCZ7L5u4m18eWqB9o098yTxLq1058nKp99',
+    status: 'completed',
+    createdAt: '2026-02-18 16:00:00',
+    reviewedAt: '2026-02-18 16:10:00',
+    reviewedBy: 'sub_finance',
+  },
+  {
+    id: 'wd_205',
+    userId: 'user_l3_1',
+    userUid: '849201',
+    username: 'David_Pro',
+    amount: 40.0,
+    feePercent: 15,
+    feeAmount: 6.0,
+    netAmount: 34.0,
+    currency: 'USDT',
+    protocol: 'TRC-20',
+    walletAddress: 'TQ18mn9kLaZ758410294871029384756',
+    status: 'completed',
+    createdAt: '2026-02-20 12:00:00',
+    reviewedAt: '2026-02-20 12:15:00',
+    reviewedBy: 'admin',
+  },
+];
+
 bootstrapDatabase({
   seededMembers: SEEDED_MEMBERS,
   seededDeposits: SEEDED_DEPOSITS,
+  seededWithdrawals: SEEDED_WITHDRAWALS,
 });
 console.log(`Local SQLite VPS Database initialized: ${DB_FILE_PATH}`);
 
@@ -1598,14 +1691,40 @@ app.post('/api/combos/rules', (req, res) => {
 });
 
 /**
+ * GET /api/withdrawals
+ * Returns all withdrawal requests from local SQLite database (optionally filtered by userUid / userId)
+ */
+app.get('/api/withdrawals', (req, res) => {
+  try {
+    const rawUid = String(req.query.userUid || req.query.userId || '').trim();
+    const list = rawUid
+      ? getWithdrawalsByUser({ uid: rawUid, id: rawUid })
+      : getAllWithdrawals();
+    return res.json({ success: true, withdrawals: list });
+  } catch (err) {
+    console.error('Error loading withdrawals:', err);
+    return res.status(500).json({ success: false, message: 'Failed to load withdrawals.' });
+  }
+});
+
+/**
  * POST /api/withdrawals/request
- * Validates withdrawal password, wallet, lock state, and mandatory 25% high-balance tax
+ * Validates withdrawal password, wallet, lock state, 25-task cycle, mandatory VIP/high-balance tax,
+ * applies 5% withdrawal fee, deducts balance atomically, and persists pending withdrawal in SQLite.
  */
 app.post('/api/withdrawals/request', (req, res) => {
   try {
-    const { userId, amount, withdrawalPassword } = req.body;
+    const {
+      id: requestedId,
+      userId,
+      userUid,
+      amount,
+      withdrawalPassword,
+      walletAddress: requestedWalletAddress,
+    } = req.body || {};
 
-    const user = findUserByIdentifier({ id: userId, uid: userId });
+    const lookupId = String(userUid || userId || '').trim();
+    const user = findUserByIdentifier({ uid: lookupId, id: userId });
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
@@ -1617,13 +1736,18 @@ app.post('/api/withdrawals/request', (req, res) => {
       return res.status(401).json({ success: false, message: 'Incorrect withdrawal security password.' });
     }
 
-    if (!user.wallet || !user.wallet.walletAddress) {
+    const boundWalletAddress =
+      (user.wallet && user.wallet.walletAddress && String(user.wallet.walletAddress).trim()) ||
+      (typeof requestedWalletAddress === 'string' && requestedWalletAddress.trim()) ||
+      '';
+    if (!boundWalletAddress) {
       return res.status(400).json({ success: false, message: 'Please bind a TRC-20 wallet address first.' });
     }
 
     if (user.isLockedAccount) {
       return res.status(403).json({
         success: false,
+        code: 'ACCOUNT_LOCKED',
         message: 'Withdrawal locked for security review. Please contact Customer Support.',
       });
     }
@@ -1656,58 +1780,277 @@ app.post('/api/withdrawals/request', (req, res) => {
       });
     }
 
-    let taxPercent = 0;
-    let taxAmount = 0;
-    let isHighBalanceTax = false;
+    const feePercent = 5;
+    const feeAmount = +(withdrawAmt * 0.05).toFixed(4);
+    const netAmount = +(withdrawAmt - feeAmount).toFixed(4);
+    const taxPercent = isMandatoryTaxAccount ? 25 : 0;
+    const taxAmount = isMandatoryTaxAccount ? +(withdrawAmt * 0.25).toFixed(4) : 0;
 
-    if (isMandatoryTaxAccount) {
-      isHighBalanceTax = true;
-      taxPercent = 25;
-      taxAmount = +(withdrawAmt * 0.25).toFixed(4);
-    }
-
-    const netAmount = +(withdrawAmt - taxAmount).toFixed(4);
     const balanceBefore = user.balance;
     const balanceAfter = +(user.balance - withdrawAmt).toFixed(4);
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-    const record = runTransaction(() => {
-      updateUserFields(
+    const outcome = runTransaction(() => {
+      const updatedUser = updateUserFields(
         { uid: user.uid },
-        isMandatoryTaxAccount ? { balance: balanceAfter, taxPaid: false } : { balance: balanceAfter }
+        { balance: balanceAfter, taxPaid: false }
       );
-      return insertWithdrawalRecord({
-        userId: user.uid,
+      const record = insertWithdrawalRecord({
+        id: requestedId ? String(requestedId) : undefined,
+        userId: user.id || ('user_' + user.uid),
+        userUid: String(user.uid),
         username: user.username,
         amount: withdrawAmt,
         userBalanceAtRequest: balanceBefore,
-        isHighBalanceTaxApplied: isHighBalanceTax,
+        isHighBalanceTaxApplied: isMandatoryTaxAccount,
         taxPercent,
         taxAmount,
+        feePercent,
+        feeAmount,
         netAmount,
-        walletAddress: user.wallet.walletAddress,
-        protocol: user.wallet.protocol || 'TRC-20',
+        currency: 'USDT',
+        walletAddress: boundWalletAddress,
+        protocol: (user.wallet && user.wallet.protocol) || 'TRC-20',
         status: 'pending',
+        createdAt: nowStr,
       });
+      return { record, updatedUser };
     });
 
     return res.json({
       success: true,
-      message: isHighBalanceTax
-        ? 'Withdrawal submitted with mandatory 25% tax applied.'
-        : 'Withdrawal submitted successfully.',
-      record: {
-        id: record.id,
-        amount: withdrawAmt,
-        taxPercent,
-        taxAmount,
-        netAmount,
-        walletAddress: record.walletAddress,
-        status: record.status,
-      },
+      message: `Withdrawal request for ${withdrawAmt.toFixed(2)} USDT submitted! (Net payout after 5% fee: ${netAmount.toFixed(2)} USDT). Status: Pending review by Admin.`,
+      record: outcome.record,
+      user: outcome.updatedUser
+        ? { ...outcome.updatedUser, wallet: normalizeWallet(outcome.updatedUser.wallet) }
+        : null,
     });
   } catch (error) {
     console.error('Withdrawal error:', error);
     return res.status(500).json({ success: false, message: 'Server error processing withdrawal.' });
+  }
+});
+
+// In-flight lock set keyed by withdrawalId to prevent duplicate concurrent approve/reject races
+const IN_FLIGHT_WITHDRAWAL_MUTATIONS = new Set();
+
+/**
+ * POST /api/withdrawals/approve
+ * Atomically marks a pending withdrawal as completed in SQLite and records reviewer metadata.
+ */
+app.post('/api/withdrawals/approve', (req, res) => {
+  const { withdrawalId, adminUsername } = req.body || {};
+  const cleanId = String(withdrawalId || '').trim();
+  if (!cleanId) {
+    return res.status(400).json({ success: false, message: 'Withdrawal ID is required.' });
+  }
+
+  if (IN_FLIGHT_WITHDRAWAL_MUTATIONS.has(cleanId)) {
+    return res.status(409).json({
+      success: false,
+      message: 'Withdrawal action is already in progress. Please wait.',
+    });
+  }
+
+  IN_FLIGHT_WITHDRAWAL_MUTATIONS.add(cleanId);
+  try {
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const reviewer = String(adminUsername || 'admin').trim() || 'admin';
+
+    const outcome = runTransaction(() => {
+      const target = getWithdrawalById(cleanId);
+      if (!target) {
+        return {
+          httpStatus: 404,
+          body: { success: false, message: 'Withdrawal record not found.' },
+        };
+      }
+
+      if (target.status === 'completed' || target.status === 'approved') {
+        const currentUser = findUserByIdentifier({
+          uid: target.userUid,
+          id: target.userId,
+          username: target.username,
+        });
+        return {
+          httpStatus: 200,
+          body: {
+            success: true,
+            alreadyProcessed: true,
+            message: `Withdrawal ${cleanId} has already been approved.`,
+            withdrawal: target,
+            user: currentUser
+              ? { ...currentUser, wallet: normalizeWallet(currentUser.wallet) }
+              : null,
+          },
+        };
+      }
+
+      if (target.status === 'rejected') {
+        return {
+          httpStatus: 400,
+          body: {
+            success: false,
+            message: 'Withdrawal was already rejected and refunded.',
+          },
+        };
+      }
+
+      const updatedWithdrawal = upsertWithdrawalRecord({
+        ...target,
+        status: 'completed',
+        reviewedAt: nowStr,
+        reviewedBy: reviewer,
+      });
+
+      const targetUser = findUserByIdentifier({
+        uid: target.userUid,
+        id: target.userId,
+        username: target.username,
+      });
+
+      let updatedUser = null;
+      if (targetUser) {
+        const nextTotalWd = Number(
+          ((Number(targetUser.totalWithdrawal || 0) || 0) + Number(target.amount || 0)).toFixed(4)
+        );
+        updatedUser = updateUserFields({ uid: targetUser.uid }, { totalWithdrawal: nextTotalWd });
+      }
+
+      const appliedFeePercent = updatedWithdrawal.feePercent ?? 5;
+      const appliedNetPercent = 100 - appliedFeePercent;
+      const netPayout =
+        updatedWithdrawal.netAmount ||
+        Number((updatedWithdrawal.amount * (appliedNetPercent / 100)).toFixed(4));
+
+      return {
+        httpStatus: 200,
+        body: {
+          success: true,
+          message: `Withdrawal approved! Net payout of ${netPayout} USDT (${appliedNetPercent}% after ${appliedFeePercent}% fee) sent to wallet.`,
+          withdrawal: updatedWithdrawal,
+          user: updatedUser
+            ? { ...updatedUser, wallet: normalizeWallet(updatedUser.wallet) }
+            : null,
+        },
+      };
+    });
+
+    return res.status(outcome.httpStatus).json(outcome.body);
+  } catch (error) {
+    console.error('Withdrawal approve error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to approve withdrawal: ' + error.message });
+  } finally {
+    IN_FLIGHT_WITHDRAWAL_MUTATIONS.delete(cleanId);
+  }
+});
+
+/**
+ * POST /api/withdrawals/reject
+ * Atomically marks a pending withdrawal as rejected in SQLite and refunds the requested amount ONCE.
+ */
+app.post('/api/withdrawals/reject', (req, res) => {
+  const { withdrawalId, reason, adminUsername } = req.body || {};
+  const cleanId = String(withdrawalId || '').trim();
+  if (!cleanId) {
+    return res.status(400).json({ success: false, message: 'Withdrawal ID is required.' });
+  }
+
+  if (IN_FLIGHT_WITHDRAWAL_MUTATIONS.has(cleanId)) {
+    return res.status(409).json({
+      success: false,
+      message: 'Withdrawal action is already in progress. Please wait.',
+    });
+  }
+
+  IN_FLIGHT_WITHDRAWAL_MUTATIONS.add(cleanId);
+  try {
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const reviewer = String(adminUsername || 'admin').trim() || 'admin';
+    const rejectReason = String(reason || 'Address verification failed').trim() || 'Address verification failed';
+
+    const outcome = runTransaction(() => {
+      const target = getWithdrawalById(cleanId);
+      if (!target) {
+        return {
+          httpStatus: 404,
+          body: { success: false, message: 'Withdrawal record not found.' },
+        };
+      }
+
+      if (target.status === 'rejected' || target.refunded) {
+        const currentUser = findUserByIdentifier({
+          uid: target.userUid,
+          id: target.userId,
+          username: target.username,
+        });
+        return {
+          httpStatus: 200,
+          body: {
+            success: true,
+            alreadyProcessed: true,
+            message: `Withdrawal ${cleanId} was already rejected and refunded.`,
+            withdrawal: target,
+            user: currentUser
+              ? { ...currentUser, wallet: normalizeWallet(currentUser.wallet) }
+              : null,
+          },
+        };
+      }
+
+      if (target.status === 'completed' || target.status === 'approved') {
+        return {
+          httpStatus: 400,
+          body: {
+            success: false,
+            message: 'Withdrawal has already been completed and cannot be rejected.',
+          },
+        };
+      }
+
+      const targetUser = findUserByIdentifier({
+        uid: target.userUid,
+        id: target.userId,
+        username: target.username,
+      });
+
+      let updatedUser = null;
+      if (targetUser) {
+        const refundedBalance = Number(
+          ((Number(targetUser.balance || 0) || 0) + Number(target.amount || 0)).toFixed(4)
+        );
+        updatedUser = updateUserFields({ uid: targetUser.uid }, { balance: refundedBalance });
+      }
+
+      const updatedWithdrawal = upsertWithdrawalRecord({
+        ...target,
+        status: 'rejected',
+        rejectionReason: rejectReason,
+        adminRemarks: rejectReason,
+        reviewedAt: nowStr,
+        reviewedBy: reviewer,
+        refunded: true,
+      });
+
+      return {
+        httpStatus: 200,
+        body: {
+          success: true,
+          message: 'Withdrawal rejected and funds refunded to user.',
+          withdrawal: updatedWithdrawal,
+          user: updatedUser
+            ? { ...updatedUser, wallet: normalizeWallet(updatedUser.wallet) }
+            : null,
+        },
+      };
+    });
+
+    return res.status(outcome.httpStatus).json(outcome.body);
+  } catch (error) {
+    console.error('Withdrawal reject error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to reject withdrawal: ' + error.message });
+  } finally {
+    IN_FLIGHT_WITHDRAWAL_MUTATIONS.delete(cleanId);
   }
 });
 
@@ -2243,17 +2586,14 @@ app.post('/api/admin/recover-user-state', (req, res) => {
 
 const distDir = path.join(__dirname, 'dist');
 const distIndexFile = path.join(distDir, 'index.html');
-const isExplicitDevMode =
-  process.env.NODE_ENV === 'development' || process.argv.includes('--dev');
-const shouldUseViteMiddleware =
-  isExplicitDevMode ||
-  (process.env.NODE_ENV !== 'production' && !fs.existsSync(distIndexFile));
+const publicDir = path.join(__dirname, 'public');
+const isExplicitDevMode = process.argv.includes('--dev');
 
 let viteMiddlewareHandler = null;
 let viteSetupError = null;
 
-const setupViteOrStatic = async () => {
-  if (shouldUseViteMiddleware) {
+const setupFrontendServing = async () => {
+  if (isExplicitDevMode) {
     try {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
@@ -2266,10 +2606,23 @@ const setupViteOrStatic = async () => {
       viteSetupError = err;
       console.warn('Vite dev middleware unavailable, serving dist/ build:', err?.message || err);
     }
+    return;
+  }
+
+  // Production / VPS mode: never start Vite dev server.
+  // If pre-built dist/index.html is missing, build it once with lightweight non-Vite esbuild builder.
+  if (!fs.existsSync(distIndexFile)) {
+    try {
+      console.log('[Server] dist/index.html not found — running lightweight non-Vite build...');
+      const { buildLite } = await import('./scripts/build-lite.mjs');
+      await buildLite({ rootDir: __dirname, outDir: distDir });
+    } catch (err) {
+      console.error('[Server] Lightweight fallback build failed:', err?.message || err);
+    }
   }
 };
 
-const viteReadyPromise = setupViteOrStatic();
+const frontendReadyPromise = setupFrontendServing();
 
 app.get('/', (req, res, next) => {
   const accept = req.headers.accept || '';
@@ -2283,9 +2636,16 @@ app.get('/', (req, res, next) => {
   });
 });
 
-const staticFallback = express.static(distDir, {
+const staticDist = express.static(distDir, {
   index: 'index.html',
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('index.html')) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
+  },
 });
+
+const staticPublic = express.static(publicDir);
 
 app.use('/api', (req, res) => {
   return res.status(404).json({
@@ -2309,38 +2669,37 @@ app.use(async (req, res, next) => {
   if (req.path.startsWith('/api')) {
     return next();
   }
-  if (shouldUseViteMiddleware) {
-    await viteReadyPromise;
-    if (viteMiddlewareHandler) {
-      return viteMiddlewareHandler(req, res, next);
-    }
-    if (viteSetupError) {
-      return staticFallback(req, res, next);
-    }
+  await frontendReadyPromise;
+  if (isExplicitDevMode && viteMiddlewareHandler) {
+    return viteMiddlewareHandler(req, res, next);
   }
-  return staticFallback(req, res, next);
+  if (isExplicitDevMode && viteSetupError) {
+    return staticDist(req, res, (err) => (err ? next(err) : staticPublic(req, res, next)));
+  }
+  return staticDist(req, res, (err) => (err ? next(err) : staticPublic(req, res, next)));
 });
 
 app.get('*', async (req, res, next) => {
   if (req.path.startsWith('/api')) {
     return next();
   }
-  if (shouldUseViteMiddleware) {
-    await viteReadyPromise;
-    if (viteMiddlewareHandler) {
-      return viteMiddlewareHandler(req, res, next);
-    }
+  await frontendReadyPromise;
+  if (isExplicitDevMode && viteMiddlewareHandler) {
+    return viteMiddlewareHandler(req, res, next);
   }
   if (fs.existsSync(distIndexFile)) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     return res.sendFile(distIndexFile);
   }
   return res
     .status(503)
-    .send('Frontend production build (dist/index.html) not found. Please run "npm run build" first.');
+    .send('Frontend production build (dist/index.html) not found. Please upload dist/ or run "npm run build:lite".');
 });
 
 const server = app.listen(PORT, HOST, () => {
-  const modeLabel = shouldUseViteMiddleware ? 'development (Vite middleware)' : 'production (standalone dist)';
+  const modeLabel = isExplicitDevMode
+    ? 'development (Vite middleware)'
+    : 'production (standalone dist)';
   console.log(`======================================================================`);
   console.log(`WorldexaGlobal Server [${modeLabel}] listening on http://${HOST}:${PORT}`);
   console.log(`Database: ${DB_FILE_PATH}`);

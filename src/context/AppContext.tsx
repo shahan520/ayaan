@@ -77,7 +77,7 @@ interface AppContextType {
     amount: number,
     withdrawalPassword: string,
     walletAddress?: string
-  ) => { success: boolean; message?: string };
+  ) => Promise<{ success: boolean; message?: string }>;
   addCompletedTasks: (count: number, userId?: string) => void;
 
   // Order Grabbing methods
@@ -127,8 +127,8 @@ interface AppContextType {
   clearUserTax: (userId: string) => { success: boolean; message?: string };
   approveDeposit: (depositId: string) => Promise<{ success: boolean; message?: string }> | { success: boolean; message?: string };
   rejectDeposit: (depositId: string, reason?: string) => { success: boolean; message?: string };
-  approveWithdrawal: (withdrawalId: string) => { success: boolean; message?: string };
-  rejectWithdrawal: (withdrawalId: string, reason?: string) => { success: boolean; message?: string };
+  approveWithdrawal: (withdrawalId: string) => Promise<{ success: boolean; message?: string }>;
+  rejectWithdrawal: (withdrawalId: string, reason?: string) => Promise<{ success: boolean; message?: string }>;
   adjustUserBalance: (
     userId: string,
     amount: number,
@@ -510,8 +510,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => renderKeepAlive.stop();
   }, []);
 
-  // Track timestamps of in-flight/recent local user mutations so 3s background polling never clobbers optimistic updates
+  // Track timestamps of in-flight/recent local user and withdrawal mutations so 3s background polling never clobbers optimistic updates
   const pendingUserMutationAt = useRef<Record<string, number>>({});
+  const pendingWithdrawalMutationAt = useRef<Record<string, number>>({});
+  const processingWithdrawalIds = useRef<Set<string>>(new Set());
 
   // Helper to persist state modifications immediately to the centralized backend database
   const syncUserUpdateToBackend = (userUid: string, updates: Partial<User>) => {
@@ -527,14 +529,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   };
 
-  // Real-time synchronization of users, deposits & invite codes across devices, tabs, and backend persistent store
+  // Real-time synchronization of users, deposits, withdrawals & invite codes across devices, tabs, and backend persistent store
   useEffect(() => {
     const fetchRemoteData = async () => {
       try {
-        const [usersRes, invitesRes, depositsRes, ordersRes] = await Promise.all([
+        const [usersRes, invitesRes, depositsRes, withdrawalsRes, ordersRes] = await Promise.all([
           fetch(getApiUrl('/api/users')).then((r) => r.json()).catch(() => null),
           fetch(getApiUrl('/api/invites')).then((r) => r.json()).catch(() => null),
           fetch(getApiUrl('/api/deposits')).then((r) => r.json()).catch(() => null),
+          fetch(getApiUrl('/api/withdrawals')).then((r) => r.json()).catch(() => null),
           fetch(getApiUrl('/api/orders')).then((r) => r.json()).catch(() => null),
         ]);
 
@@ -683,6 +686,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               });
               try {
                 localStorage.setItem(STORAGE_KEYS.DEPOSITS, JSON.stringify(sorted));
+              } catch {}
+              return sorted;
+            }
+            return prev;
+          });
+        }
+
+        if (withdrawalsRes && withdrawalsRes.success && Array.isArray(withdrawalsRes.withdrawals)) {
+          setWithdrawals((prev) => {
+            const nowMs = Date.now();
+            const prevMap = new Map(prev.map((w) => [w.id, w]));
+            const remoteList = withdrawalsRes.withdrawals as WithdrawalRecord[];
+            const remoteIds = new Set(remoteList.map((w) => w.id));
+            const nextMap = new Map<string, WithdrawalRecord>();
+
+            remoteList.forEach((remWd) => {
+              const existing = prevMap.get(remWd.id);
+              const lastMut = pendingWithdrawalMutationAt.current[remWd.id] || 0;
+              if (existing && nowMs - lastMut < 8000) {
+                nextMap.set(remWd.id, existing);
+              } else {
+                nextMap.set(remWd.id, remWd);
+              }
+            });
+
+            // Preserve only very recently submitted local items not yet reflected in poll
+            prev.forEach((localWd) => {
+              if (!remoteIds.has(localWd.id)) {
+                const lastMut = pendingWithdrawalMutationAt.current[localWd.id] || 0;
+                if (nowMs - lastMut < 8000) {
+                  nextMap.set(localWd.id, localWd);
+                }
+              }
+            });
+
+            const sorted = Array.from(nextMap.values()).sort((a, b) =>
+              (b.createdAt || '').localeCompare(a.createdAt || '')
+            );
+
+            const hasChanges =
+              sorted.length !== prev.length ||
+              sorted.some((item, idx) => {
+                const old = prev[idx];
+                return (
+                  !old ||
+                  old.id !== item.id ||
+                  old.status !== item.status ||
+                  old.reviewedBy !== item.reviewedBy ||
+                  old.reviewedAt !== item.reviewedAt ||
+                  old.rejectionReason !== item.rejectionReason ||
+                  old.amount !== item.amount ||
+                  old.netAmount !== item.netAmount
+                );
+              });
+
+            if (hasChanges) {
+              try {
+                localStorage.setItem(STORAGE_KEYS.WITHDRAWALS, JSON.stringify(sorted));
               } catch {}
               return sorted;
             }
@@ -862,6 +923,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         } catch {}
       }
+      if (e.key === STORAGE_KEYS.WITHDRAWALS && e.newValue) {
+        try {
+          const remoteWithdrawals = JSON.parse(e.newValue);
+          if (Array.isArray(remoteWithdrawals)) {
+            setWithdrawals(remoteWithdrawals);
+          }
+        } catch {}
+      }
     };
 
     // In-tab instant custom events
@@ -880,6 +949,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('tradeweb_users_updated', handleTabSync);
     window.addEventListener('tradeweb_balance_updated', handleImmediateRefresh);
     window.addEventListener('tradeweb_deposits_updated', handleImmediateRefresh);
+    window.addEventListener('tradeweb_withdrawals_updated', handleImmediateRefresh);
 
     return () => {
       clearInterval(interval);
@@ -887,6 +957,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('tradeweb_users_updated', handleTabSync);
       window.removeEventListener('tradeweb_balance_updated', handleImmediateRefresh);
       window.removeEventListener('tradeweb_deposits_updated', handleImmediateRefresh);
+      window.removeEventListener('tradeweb_withdrawals_updated', handleImmediateRefresh);
     };
   }, []);
 
@@ -1365,11 +1436,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  const submitWithdrawal = (
+  const submitWithdrawal = async (
     amount: number,
     withdrawalPasswordInput: string,
     walletAddressInput?: string
-  ) => {
+  ): Promise<{ success: boolean; message?: string }> => {
     if (!currentUser) return { success: false, message: 'Please log in first.' };
 
     // RULE: Account Lock Check
@@ -1436,51 +1507,94 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, message: 'Insufficient account balance.' };
     }
 
-    // Step 4: 5% Fee Calculation & Balance Deduction
-    // Apply a mandatory 5% fee on all withdrawals, deducting the full requested amount from balance while processing the net 95% payout.
-    const feePercent = 5;
-    const feeAmount = Number((amount * 0.05).toFixed(4));
-    const netAmount = Number((amount * 0.95).toFixed(4));
+    try {
+      const response = await fetch(getApiUrl('/api/withdrawals/request'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUser.uid,
+          userUid: currentUser.uid,
+          amount,
+          withdrawalPassword: withdrawalPasswordInput,
+          walletAddress: targetAddress,
+        }),
+      });
+      const data = await response.json().catch(() => null);
 
-    // Full requested amount is immediately deducted from user balance.
-    // Reset taxPaid to false so that whenever the user's account balance is 50,000 USDT or above
-    // on any subsequent withdrawal request, the 25% tax check is triggered every single time without exception.
-    const deductedBal = Number((currentUser.balance - amount).toFixed(4));
-    syncUserUpdateToBackend(currentUser.uid, { balance: deductedBal, taxPaid: false });
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === currentUser.id
-          ? {
-              ...u,
-              balance: deductedBal,
-              taxPaid: false,
-            }
-          : u
-      )
-    );
+      if (!response.ok || !data?.success || !data?.record) {
+        if (data?.code === 'CYCLE_INCOMPLETE') {
+          return {
+            success: false,
+            message: 'Please complete 25 orders first, then you can withdraw.',
+          };
+        }
+        if (data?.code === 'TAX_REQUIRED') {
+          return { success: false, message: 'TAX_REQUIRED' };
+        }
+        if (data?.code === 'ACCOUNT_LOCKED') {
+          return { success: false, message: 'ACCOUNT_LOCKED' };
+        }
+        return {
+          success: false,
+          message: data?.message || 'Failed to submit withdrawal request. Please try again.',
+        };
+      }
 
-    // Create record with status "Pending" in Withdrawal History
-    const newWithdrawal: WithdrawalRecord = {
-      id: 'wd_' + Date.now(),
-      userId: currentUser.id,
-      userUid: currentUser.uid,
-      username: currentUser.username,
-      amount,
-      feePercent,
-      feeAmount,
-      netAmount,
-      currency: 'USDT',
-      protocol: 'TRC-20',
-      walletAddress: targetAddress,
-      status: 'pending',
-      createdAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
-    };
+      const persistedRecord: WithdrawalRecord = data.record;
+      const serverUser = data.user as User | undefined;
+      const deductedBal =
+        serverUser && typeof serverUser.balance === 'number'
+          ? serverUser.balance
+          : Number((currentUser.balance - amount).toFixed(4));
 
-    setWithdrawals((prev) => [newWithdrawal, ...prev]);
-    return {
-      success: true,
-      message: `Withdrawal request for ${amount.toFixed(2)} USDT submitted! (Net payout after 5% fee: ${netAmount.toFixed(2)} USDT). Status: Pending review by Admin.`,
-    };
+      pendingUserMutationAt.current[String(currentUser.uid)] = Date.now();
+      pendingWithdrawalMutationAt.current[String(persistedRecord.id)] = Date.now();
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === currentUser.id || String(u.uid) === String(currentUser.uid)
+            ? {
+                ...u,
+                ...(serverUser || {}),
+                id: u.id || serverUser?.id || ('user_' + currentUser.uid),
+                balance: deductedBal,
+                taxPaid: serverUser ? Boolean(serverUser.taxPaid) : false,
+              }
+            : u
+        )
+      );
+
+      setWithdrawals((prev) => {
+        const filtered = prev.filter((w) => w.id !== persistedRecord.id);
+        const next = [persistedRecord, ...filtered];
+        try {
+          localStorage.setItem(STORAGE_KEYS.WITHDRAWALS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      try {
+        window.dispatchEvent(
+          new CustomEvent('tradeweb_balance_updated', {
+            detail: { userUid: currentUser.uid, newBalance: deductedBal },
+          })
+        );
+        window.dispatchEvent(new CustomEvent('tradeweb_withdrawals_updated'));
+      } catch {}
+
+      const netAmt = persistedRecord.netAmount ?? Number((amount * 0.95).toFixed(4));
+      return {
+        success: true,
+        message:
+          data.message ||
+          `Withdrawal request for ${amount.toFixed(2)} USDT submitted! (Net payout after 5% fee: ${netAmt.toFixed(2)} USDT). Status: Pending review by Admin.`,
+      };
+    } catch {
+      return {
+        success: false,
+        message: 'Network error while submitting withdrawal request. Please try again.',
+      };
+    }
   };
 
   // --------------------------------------------------------------------------
@@ -2709,95 +2823,244 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, message: 'Deposit request rejected.' };
   };
 
-  const approveWithdrawal = (withdrawalId: string) => {
+  const approveWithdrawal = async (
+    withdrawalId: string
+  ): Promise<{ success: boolean; message?: string }> => {
     if (!hasPermission('can_approve_withdrawals')) {
       return { success: false, message: 'Permission denied: Your role cannot approve withdrawals.' };
     }
 
-    const wd = withdrawals.find((w) => w.id === withdrawalId);
-    if (!wd) return { success: false, message: 'Withdrawal record not found.' };
-    if (wd.status !== 'pending') return { success: false, message: 'Withdrawal already processed.' };
-
-    setWithdrawals((prev) =>
-      prev.map((w) =>
-        w.id === withdrawalId
-          ? {
-              ...w,
-              status: 'completed',
-              reviewedAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
-              reviewedBy: currentAdmin.username,
-            }
-          : w
-      )
-    );
-
-    const appliedFeePercent = wd.feePercent ?? 5;
-    const appliedNetPercent = 100 - appliedFeePercent;
-    const netPayout = wd.netAmount || Number((wd.amount * (appliedNetPercent / 100)).toFixed(4));
-    const fee = wd.feeAmount || Number((wd.amount * (appliedFeePercent / 100)).toFixed(4));
-
-    logAuditAction(
-      'APPROVE_WITHDRAWAL',
-      `Accepted payout of ${netPayout} USDT (net ${appliedNetPercent}% after ${appliedFeePercent}% fee of ${fee} USDT on gross ${wd.amount} USDT) to TRC20 address ${wd.walletAddress.substring(0, 12)}... for UID: ${wd.userUid} (Status: Completed)`,
-      wd.userUid
-    );
-
-    return {
-      success: true,
-      message: `Withdrawal approved! Net payout of ${netPayout} USDT (${appliedNetPercent}% after ${appliedFeePercent}% fee) sent to wallet.`,
-    };
-  };
-
-  const rejectWithdrawal = (withdrawalId: string, reason = 'Address verification failed') => {
-    if (!hasPermission('can_approve_withdrawals')) {
-      return { success: false, message: 'Permission denied: Your role cannot reject withdrawals.' };
+    if (processingWithdrawalIds.current.has(withdrawalId)) {
+      return { success: false, message: 'Withdrawal approval is currently being processed. Please wait.' };
     }
 
     const wd = withdrawals.find((w) => w.id === withdrawalId);
     if (!wd) return { success: false, message: 'Withdrawal record not found.' };
     if (wd.status !== 'pending') return { success: false, message: 'Withdrawal already processed.' };
 
-    // Refund funds back to user and sync to backend
-    setUsers((prev) =>
-      prev.map((u) => {
-        if (u.id === wd.userId || (wd.userUid && String(u.uid) === String(wd.userUid))) {
-          const newBal = Number(((u.balance || 0) + wd.amount).toFixed(4));
-          syncUserUpdateToBackend(u.uid, { balance: newBal });
-          return {
-            ...u,
-            balance: newBal,
-          };
-        }
-        return u;
-      })
-    );
-
-    setWithdrawals((prev) =>
-      prev.map((w) =>
-        w.id === withdrawalId
-          ? {
-              ...w,
-              status: 'rejected',
-              rejectionReason: reason,
-              reviewedAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
-              reviewedBy: currentAdmin.username,
-            }
-          : w
-      )
-    );
+    processingWithdrawalIds.current.add(withdrawalId);
+    pendingWithdrawalMutationAt.current[withdrawalId] = Date.now();
+    if (wd.userUid) {
+      pendingUserMutationAt.current[String(wd.userUid)] = Date.now();
+    }
 
     try {
-      window.dispatchEvent(new CustomEvent('tradeweb_balance_updated'));
-      window.dispatchEvent(new CustomEvent('tradeweb_users_updated'));
-    } catch {}
+      const response = await fetch(getApiUrl('/api/withdrawals/approve'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          withdrawalId,
+          adminUsername: currentAdmin.username,
+        }),
+      });
+      const data = await response.json().catch(() => null);
 
-    logAuditAction(
-      'REJECT_WITHDRAWAL',
-      `Rejected withdrawal of ${wd.amount} USDT for UID: ${wd.userUid} and refunded balance. Reason: ${reason}`,
-      wd.userUid
-    );
+      if (!response.ok || !data?.success) {
+        if (data?.withdrawal) {
+          setWithdrawals((prev) => {
+            const next = prev.map((w) => (w.id === withdrawalId ? { ...w, ...data.withdrawal } : w));
+            try {
+              localStorage.setItem(STORAGE_KEYS.WITHDRAWALS, JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+        }
+        return {
+          success: false,
+          message: data?.message || 'Failed to approve withdrawal on server.',
+        };
+      }
 
-    return { success: true, message: 'Withdrawal rejected and funds refunded to user.' };
+      const updatedWd: WithdrawalRecord = data.withdrawal || {
+        ...wd,
+        status: 'completed',
+        reviewedAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
+        reviewedBy: currentAdmin.username,
+      };
+
+      pendingWithdrawalMutationAt.current[withdrawalId] = Date.now();
+
+      setWithdrawals((prev) => {
+        const next = prev.map((w) => (w.id === withdrawalId ? { ...w, ...updatedWd } : w));
+        try {
+          localStorage.setItem(STORAGE_KEYS.WITHDRAWALS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      if (data.user) {
+        if (data.user.uid) {
+          pendingUserMutationAt.current[String(data.user.uid)] = Date.now();
+        }
+        setUsers((prev) =>
+          prev.map((u) =>
+            String(u.uid) === String(data.user.uid) || u.id === updatedWd.userId
+              ? {
+                  ...u,
+                  balance: data.user.balance ?? u.balance,
+                  totalWithdrawal: data.user.totalWithdrawal ?? u.totalWithdrawal,
+                }
+              : u
+          )
+        );
+      }
+
+      try {
+        window.dispatchEvent(new CustomEvent('tradeweb_withdrawals_updated'));
+        window.dispatchEvent(new CustomEvent('tradeweb_users_updated'));
+      } catch {}
+
+      if (data?.alreadyProcessed) {
+        return {
+          success: false,
+          message: data.message || 'Withdrawal has already been approved previously.',
+        };
+      }
+
+      const appliedFeePercent = updatedWd.feePercent ?? 5;
+      const appliedNetPercent = 100 - appliedFeePercent;
+      const netPayout =
+        updatedWd.netAmount || Number((updatedWd.amount * (appliedNetPercent / 100)).toFixed(4));
+      const fee =
+        updatedWd.feeAmount || Number((updatedWd.amount * (appliedFeePercent / 100)).toFixed(4));
+
+      logAuditAction(
+        'APPROVE_WITHDRAWAL',
+        `Accepted payout of ${netPayout} USDT (net ${appliedNetPercent}% after ${appliedFeePercent}% fee of ${fee} USDT on gross ${updatedWd.amount} USDT) to TRC20 address ${updatedWd.walletAddress.substring(0, 12)}... for UID: ${updatedWd.userUid} (Status: Completed)`,
+        updatedWd.userUid
+      );
+
+      return {
+        success: true,
+        message:
+          data.message ||
+          `Withdrawal approved! Net payout of ${netPayout} USDT (${appliedNetPercent}% after ${appliedFeePercent}% fee) sent to wallet.`,
+      };
+    } catch {
+      return {
+        success: false,
+        message: 'Network error while approving withdrawal. Please try again.',
+      };
+    } finally {
+      processingWithdrawalIds.current.delete(withdrawalId);
+    }
+  };
+
+  const rejectWithdrawal = async (
+    withdrawalId: string,
+    reason = 'Address verification failed'
+  ): Promise<{ success: boolean; message?: string }> => {
+    if (!hasPermission('can_approve_withdrawals')) {
+      return { success: false, message: 'Permission denied: Your role cannot reject withdrawals.' };
+    }
+
+    if (processingWithdrawalIds.current.has(withdrawalId)) {
+      return { success: false, message: 'Withdrawal rejection is currently being processed. Please wait.' };
+    }
+
+    const wd = withdrawals.find((w) => w.id === withdrawalId);
+    if (!wd) return { success: false, message: 'Withdrawal record not found.' };
+    if (wd.status !== 'pending') return { success: false, message: 'Withdrawal already processed.' };
+
+    processingWithdrawalIds.current.add(withdrawalId);
+    pendingWithdrawalMutationAt.current[withdrawalId] = Date.now();
+    if (wd.userUid) {
+      pendingUserMutationAt.current[String(wd.userUid)] = Date.now();
+    }
+
+    try {
+      const response = await fetch(getApiUrl('/api/withdrawals/reject'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          withdrawalId,
+          reason,
+          adminUsername: currentAdmin.username,
+        }),
+      });
+      const data = await response.json().catch(() => null);
+
+      if (!response.ok || !data?.success) {
+        if (data?.withdrawal) {
+          setWithdrawals((prev) => {
+            const next = prev.map((w) => (w.id === withdrawalId ? { ...w, ...data.withdrawal } : w));
+            try {
+              localStorage.setItem(STORAGE_KEYS.WITHDRAWALS, JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+        }
+        return {
+          success: false,
+          message: data?.message || 'Failed to reject withdrawal on server.',
+        };
+      }
+
+      const updatedWd: WithdrawalRecord = data.withdrawal || {
+        ...wd,
+        status: 'rejected',
+        rejectionReason: reason,
+        reviewedAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
+        reviewedBy: currentAdmin.username,
+      };
+
+      pendingWithdrawalMutationAt.current[withdrawalId] = Date.now();
+
+      if (data.user) {
+        if (data.user.uid) {
+          pendingUserMutationAt.current[String(data.user.uid)] = Date.now();
+        }
+        setUsers((prev) =>
+          prev.map((u) =>
+            String(u.uid) === String(data.user.uid) || u.id === updatedWd.userId
+              ? {
+                  ...u,
+                  balance: data.user.balance,
+                }
+              : u
+          )
+        );
+      }
+
+      setWithdrawals((prev) => {
+        const next = prev.map((w) => (w.id === withdrawalId ? { ...w, ...updatedWd } : w));
+        try {
+          localStorage.setItem(STORAGE_KEYS.WITHDRAWALS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      try {
+        window.dispatchEvent(new CustomEvent('tradeweb_balance_updated'));
+        window.dispatchEvent(new CustomEvent('tradeweb_users_updated'));
+        window.dispatchEvent(new CustomEvent('tradeweb_withdrawals_updated'));
+      } catch {}
+
+      if (data?.alreadyProcessed) {
+        return {
+          success: false,
+          message: data.message || 'Withdrawal has already been rejected and refunded previously.',
+        };
+      }
+
+      logAuditAction(
+        'REJECT_WITHDRAWAL',
+        `Rejected withdrawal of ${updatedWd.amount} USDT for UID: ${updatedWd.userUid} and refunded balance. Reason: ${reason}`,
+        updatedWd.userUid
+      );
+
+      return {
+        success: true,
+        message: data.message || 'Withdrawal rejected and funds refunded to user.',
+      };
+    } catch {
+      return {
+        success: false,
+        message: 'Network error while rejecting withdrawal. Please try again.',
+      };
+    } finally {
+      processingWithdrawalIds.current.delete(withdrawalId);
+    }
   };
 
   const adjustUserBalance = (

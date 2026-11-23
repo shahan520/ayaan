@@ -195,6 +195,7 @@ export const AdminPanel: React.FC = () => {
   const [adjustAmount, setAdjustAmount] = useState('');
   const [adjustReason, setAdjustReason] = useState('');
   const [processingDepositIds, setProcessingDepositIds] = useState<Set<string>>(new Set());
+  const [processingWithdrawalIds, setProcessingWithdrawalIds] = useState<Set<string>>(new Set());
 
   // Password reset modal state
   const [passwordModalUser, setPasswordModalUser] = useState<{ id: string; username: string; uid: string } | null>(null);
@@ -977,55 +978,87 @@ export const AdminPanel: React.FC = () => {
                           {wd.status === 'pending' ? (
                             <div className="flex items-center justify-end gap-1.5">
                               <button
+                                disabled={!hasPermission('can_approve_withdrawals') || processingWithdrawalIds.has(wd.id)}
                                 onClick={() => {
                                   if (!hasPermission('can_approve_withdrawals')) {
-                                    notify(approveWithdrawal(wd.id));
+                                    notify({
+                                      success: false,
+                                      message: 'Permission denied: Your role cannot approve withdrawals.',
+                                    });
                                     return;
                                   }
+                                  if (processingWithdrawalIds.has(wd.id)) return;
                                   const netAmt = (wd.netAmount || Number((wd.amount * 0.85).toFixed(2))).toFixed(2);
                                   requestConfirmation({
                                     title: 'Approve Withdrawal Payout?',
                                     description: `Are you sure you want to approve the ${wd.amount.toFixed(2)} USDT withdrawal (Net 85% payout: ${netAmt} USDT) for ${wd.username} (UID: ${wd.userUid})? Click Confirm to proceed.`,
                                     confirmLabel: 'Confirm Payout',
                                     variant: 'success',
-                                    onConfirm: () => {
-                                      notify(approveWithdrawal(wd.id));
+                                    onConfirm: async () => {
+                                      setProcessingWithdrawalIds((prev) => new Set(prev).add(wd.id));
+                                      try {
+                                        const res = await approveWithdrawal(wd.id);
+                                        notify(res);
+                                      } finally {
+                                        setProcessingWithdrawalIds((prev) => {
+                                          const next = new Set(prev);
+                                          next.delete(wd.id);
+                                          return next;
+                                        });
+                                      }
                                     },
                                   });
                                 }}
                                 title={!hasPermission('can_approve_withdrawals') ? 'Permission Required' : 'Accept Withdrawal Net Payout'}
                                 className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${
-                                  hasPermission('can_approve_withdrawals')
+                                  hasPermission('can_approve_withdrawals') && !processingWithdrawalIds.has(wd.id)
                                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                                     : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                                 }`}
                               >
-                                Accept Payout (85%: {(wd.netAmount || Number((wd.amount * 0.85).toFixed(2))).toFixed(2)} USDT)
+                                {processingWithdrawalIds.has(wd.id)
+                                  ? 'Approving...'
+                                  : `Accept Payout (85%: ${(wd.netAmount || Number((wd.amount * 0.85).toFixed(2))).toFixed(2)} USDT)`}
                               </button>
                               <button
+                                disabled={!hasPermission('can_approve_withdrawals') || processingWithdrawalIds.has(wd.id)}
                                 onClick={() => {
                                   if (!hasPermission('can_approve_withdrawals')) {
-                                    notify(rejectWithdrawal(wd.id));
+                                    notify({
+                                      success: false,
+                                      message: 'Permission denied: Your role cannot reject withdrawals.',
+                                    });
                                     return;
                                   }
+                                  if (processingWithdrawalIds.has(wd.id)) return;
                                   requestConfirmation({
                                     title: 'Reject Withdrawal & Refund?',
                                     description: `Are you sure you want to reject the ${wd.amount.toFixed(2)} USDT withdrawal for ${wd.username} (UID: ${wd.userUid}) and refund the full amount to their balance? Click Confirm to proceed.`,
                                     confirmLabel: 'Confirm Reject & Refund',
                                     variant: 'danger',
-                                    onConfirm: () => {
-                                      notify(rejectWithdrawal(wd.id));
+                                    onConfirm: async () => {
+                                      setProcessingWithdrawalIds((prev) => new Set(prev).add(wd.id));
+                                      try {
+                                        const res = await rejectWithdrawal(wd.id);
+                                        notify(res);
+                                      } finally {
+                                        setProcessingWithdrawalIds((prev) => {
+                                          const next = new Set(prev);
+                                          next.delete(wd.id);
+                                          return next;
+                                        });
+                                      }
                                     },
                                   });
                                 }}
                                 title={!hasPermission('can_approve_withdrawals') ? 'Permission Required' : 'Reject & Refund'}
                                 className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${
-                                  hasPermission('can_approve_withdrawals')
+                                  hasPermission('can_approve_withdrawals') && !processingWithdrawalIds.has(wd.id)
                                     ? 'bg-red-800 hover:bg-red-700 text-white'
                                     : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                                 }`}
                               >
-                                Reject & Refund
+                                {processingWithdrawalIds.has(wd.id) ? 'Rejecting...' : 'Reject & Refund'}
                               </button>
                             </div>
                           ) : (

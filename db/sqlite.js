@@ -177,17 +177,25 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS withdrawals (
     id TEXT PRIMARY KEY,
     userId TEXT NOT NULL,
+    userUid TEXT DEFAULT '',
     username TEXT DEFAULT '',
     amount REAL NOT NULL,
-    userBalanceAtRequest REAL NOT NULL,
+    userBalanceAtRequest REAL NOT NULL DEFAULT 0,
     isHighBalanceTaxApplied INTEGER NOT NULL DEFAULT 0,
     taxPercent REAL NOT NULL DEFAULT 0,
     taxAmount REAL NOT NULL DEFAULT 0,
+    feePercent REAL NOT NULL DEFAULT 5,
+    feeAmount REAL NOT NULL DEFAULT 0,
     netAmount REAL NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USDT',
     walletAddress TEXT NOT NULL,
     protocol TEXT NOT NULL DEFAULT 'TRC-20',
     status TEXT NOT NULL DEFAULT 'pending',
     adminRemarks TEXT DEFAULT '',
+    rejectionReason TEXT DEFAULT NULL,
+    reviewedAt TEXT DEFAULT NULL,
+    reviewedBy TEXT DEFAULT NULL,
+    refunded INTEGER NOT NULL DEFAULT 0,
     createdAt TEXT DEFAULT ''
   );
 
@@ -238,6 +246,31 @@ db.exec(`
     updatedAt TEXT NOT NULL
   );
 `);
+
+// Safely upgrade existing withdrawals table without modifying/deleting existing rows
+try {
+  const existingWdCols = new Set(
+    db.prepare('PRAGMA table_info(withdrawals)').all().map((c) => c.name)
+  );
+  const wdMigrations = [
+    ['userUid', "TEXT DEFAULT ''"],
+    ['feePercent', 'REAL NOT NULL DEFAULT 5'],
+    ['feeAmount', 'REAL NOT NULL DEFAULT 0'],
+    ['currency', "TEXT NOT NULL DEFAULT 'USDT'"],
+    ['rejectionReason', 'TEXT DEFAULT NULL'],
+    ['reviewedAt', 'TEXT DEFAULT NULL'],
+    ['reviewedBy', 'TEXT DEFAULT NULL'],
+    ['refunded', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  for (const [col, def] of wdMigrations) {
+    if (!existingWdCols.has(col)) {
+      db.exec(`ALTER TABLE withdrawals ADD COLUMN ${col} ${def}`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_withdrawals_userUid ON withdrawals(userUid)');
+} catch (err) {
+  console.warn('SQLite withdrawals migration note:', err.message);
+}
 
 export const normalizeWallet = (w) => {
   if (w && typeof w.walletAddress === 'string' && w.walletAddress.trim().length > 0) {
@@ -835,41 +868,172 @@ export const replaceComboRulesForUser = (targetUserUid, customCombos) => {
   tx(targetUserUid, customCombos);
 };
 
+const rowToWithdrawal = (row) => {
+  if (!row) return null;
+  const amount = Number(row.amount || 0);
+  const feePct =
+    typeof row.feePercent === 'number' && row.feePercent > 0
+      ? row.feePercent
+      : typeof row.taxPercent === 'number' && row.taxPercent > 0
+      ? row.taxPercent
+      : 5;
+  const feeAmt =
+    typeof row.feeAmount === 'number' && row.feeAmount > 0
+      ? row.feeAmount
+      : typeof row.taxAmount === 'number' && row.taxAmount > 0
+      ? row.taxAmount
+      : Number((amount * (feePct / 100)).toFixed(4));
+  const netAmt =
+    typeof row.netAmount === 'number' && row.netAmount > 0
+      ? row.netAmount
+      : Number((amount - feeAmt).toFixed(4));
+  const rawUid = String(row.userUid || row.userId || '').trim();
+  const resolvedUid = rawUid.startsWith('user_') ? rawUid.slice(5) : rawUid;
+  const resolvedUserId = String(row.userId || '').trim() || (resolvedUid ? 'user_' + resolvedUid : '');
+
+  return {
+    id: String(row.id),
+    userId: resolvedUserId,
+    userUid: resolvedUid,
+    username: String(row.username || ''),
+    amount,
+    feePercent: feePct,
+    feeAmount: feeAmt,
+    netAmount: netAmt,
+    currency: row.currency || 'USDT',
+    protocol: row.protocol || 'TRC-20',
+    walletAddress: String(row.walletAddress || ''),
+    status: row.status || 'pending',
+    rejectionReason: row.rejectionReason || (row.adminRemarks ? row.adminRemarks : undefined),
+    createdAt: row.createdAt || '',
+    reviewedAt: row.reviewedAt || undefined,
+    reviewedBy: row.reviewedBy || undefined,
+    refunded: row.refunded === 1,
+    userBalanceAtRequest: Number(row.userBalanceAtRequest || 0),
+    isHighBalanceTaxApplied: row.isHighBalanceTaxApplied === 1,
+    taxPercent: Number(row.taxPercent || 0),
+    taxAmount: Number(row.taxAmount || 0),
+  };
+};
+
+export const getAllWithdrawals = () => {
+  return db
+    .prepare('SELECT * FROM withdrawals ORDER BY createdAt DESC, rowid DESC')
+    .all()
+    .map(rowToWithdrawal);
+};
+
+export const getWithdrawalsByUser = ({ uid, id, username } = {}) => {
+  return db
+    .prepare(
+      `SELECT * FROM withdrawals
+       WHERE userUid = ? OR userId = ? OR userId = ? OR lower(username) = lower(?)
+       ORDER BY createdAt DESC, rowid DESC`
+    )
+    .all(String(uid || ''), String(uid || ''), String(id || ''), String(username || ''))
+    .map(rowToWithdrawal);
+};
+
+export const getWithdrawalById = (id) => {
+  const row = db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(String(id || '').trim());
+  return rowToWithdrawal(row);
+};
+
 export const getWithdrawalsForUser = ({ uid, id, username }) => {
   return db
     .prepare(
       `SELECT * FROM withdrawals
        WHERE status != 'rejected'
-         AND (userId = ? OR userId = ? OR lower(username) = lower(?))`
+         AND (userUid = ? OR userId = ? OR userId = ? OR lower(username) = lower(?))`
     )
-    .all(String(uid || ''), String(id || ''), String(username || ''));
+    .all(String(uid || ''), String(uid || ''), String(id || ''), String(username || ''))
+    .map(rowToWithdrawal);
+};
+
+const stmtInsertIgnoreWithdrawal = db.prepare(`
+  INSERT OR IGNORE INTO withdrawals (
+    id, userId, userUid, username, amount, userBalanceAtRequest, isHighBalanceTaxApplied,
+    taxPercent, taxAmount, feePercent, feeAmount, netAmount, currency, walletAddress,
+    protocol, status, adminRemarks, rejectionReason, reviewedAt, reviewedBy, refunded, createdAt
+  ) VALUES (
+    @id, @userId, @userUid, @username, @amount, @userBalanceAtRequest, @isHighBalanceTaxApplied,
+    @taxPercent, @taxAmount, @feePercent, @feeAmount, @netAmount, @currency, @walletAddress,
+    @protocol, @status, @adminRemarks, @rejectionReason, @reviewedAt, @reviewedBy, @refunded, @createdAt
+  )
+`);
+
+const stmtUpsertWithdrawal = db.prepare(`
+  INSERT INTO withdrawals (
+    id, userId, userUid, username, amount, userBalanceAtRequest, isHighBalanceTaxApplied,
+    taxPercent, taxAmount, feePercent, feeAmount, netAmount, currency, walletAddress,
+    protocol, status, adminRemarks, rejectionReason, reviewedAt, reviewedBy, refunded, createdAt
+  ) VALUES (
+    @id, @userId, @userUid, @username, @amount, @userBalanceAtRequest, @isHighBalanceTaxApplied,
+    @taxPercent, @taxAmount, @feePercent, @feeAmount, @netAmount, @currency, @walletAddress,
+    @protocol, @status, @adminRemarks, @rejectionReason, @reviewedAt, @reviewedBy, @refunded, @createdAt
+  )
+  ON CONFLICT(id) DO UPDATE SET
+    userId = excluded.userId,
+    userUid = excluded.userUid,
+    username = excluded.username,
+    amount = excluded.amount,
+    feePercent = excluded.feePercent,
+    feeAmount = excluded.feeAmount,
+    netAmount = excluded.netAmount,
+    status = excluded.status,
+    adminRemarks = excluded.adminRemarks,
+    rejectionReason = excluded.rejectionReason,
+    reviewedAt = excluded.reviewedAt,
+    reviewedBy = excluded.reviewedBy,
+    refunded = excluded.refunded
+`);
+
+const withdrawalToParams = (rec) => {
+  const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+  const wdId = String(rec.id || 'wd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+  const amt = Number(rec.amount || 0);
+  const feePct = typeof rec.feePercent === 'number' ? rec.feePercent : 5;
+  const feeAmt =
+    typeof rec.feeAmount === 'number' ? rec.feeAmount : Number((amt * (feePct / 100)).toFixed(4));
+  const netAmt =
+    typeof rec.netAmount === 'number' ? rec.netAmount : Number((amt - feeAmt).toFixed(4));
+  const uidStr = String(rec.userUid || rec.userId || '').replace(/^user_/, '');
+  return {
+    id: wdId,
+    userId: String(rec.userId || (uidStr ? 'user_' + uidStr : '')),
+    userUid: uidStr,
+    username: String(rec.username || ''),
+    amount: amt,
+    userBalanceAtRequest: Number(rec.userBalanceAtRequest || 0),
+    isHighBalanceTaxApplied: rec.isHighBalanceTaxApplied ? 1 : 0,
+    taxPercent: Number(rec.taxPercent || 0),
+    taxAmount: Number(rec.taxAmount || 0),
+    feePercent: feePct,
+    feeAmount: feeAmt,
+    netAmount: netAmt,
+    currency: String(rec.currency || 'USDT'),
+    walletAddress: String(rec.walletAddress || ''),
+    protocol: String(rec.protocol || 'TRC-20'),
+    status: String(rec.status || 'pending'),
+    adminRemarks: String(rec.adminRemarks || rec.rejectionReason || ''),
+    rejectionReason: rec.rejectionReason ? String(rec.rejectionReason) : null,
+    reviewedAt: rec.reviewedAt ? String(rec.reviewedAt) : null,
+    reviewedBy: rec.reviewedBy ? String(rec.reviewedBy) : null,
+    refunded: rec.refunded ? 1 : 0,
+    createdAt: rec.createdAt || nowStr,
+  };
 };
 
 export const insertWithdrawalRecord = (rec) => {
-  const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
-  const wdId = String(rec.id || 'wd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
-  db.prepare(`
-    INSERT INTO withdrawals (
-      id, userId, username, amount, userBalanceAtRequest, isHighBalanceTaxApplied,
-      taxPercent, taxAmount, netAmount, walletAddress, protocol, status, adminRemarks, createdAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    wdId,
-    String(rec.userId),
-    String(rec.username || ''),
-    Number(rec.amount || 0),
-    Number(rec.userBalanceAtRequest || 0),
-    rec.isHighBalanceTaxApplied ? 1 : 0,
-    Number(rec.taxPercent || 0),
-    Number(rec.taxAmount || 0),
-    Number(rec.netAmount || 0),
-    String(rec.walletAddress || ''),
-    String(rec.protocol || 'TRC-20'),
-    String(rec.status || 'pending'),
-    String(rec.adminRemarks || ''),
-    rec.createdAt || nowStr
-  );
-  return db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(wdId);
+  const params = withdrawalToParams(rec);
+  stmtUpsertWithdrawal.run(params);
+  return getWithdrawalById(params.id);
+};
+
+export const upsertWithdrawalRecord = (rec) => {
+  const params = withdrawalToParams(rec);
+  stmtUpsertWithdrawal.run(params);
+  return getWithdrawalById(params.id);
 };
 
 export const getChatMessages = (filterUserUid = null) => {
@@ -988,7 +1152,7 @@ export const runTransaction = (fn) => db.transaction(fn)();
  * Bootstrap SQLite database with legacy JSON files (if present) + initial seed members/deposits.
  * Uses INSERT OR IGNORE so existing SQLite rows are NEVER overwritten.
  */
-export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [] }) => {
+export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [], seededWithdrawals = [] }) => {
   const readLegacyJson = (filename) => {
     try {
       const fullPath = path.join(DATA_DIR, filename);
@@ -1035,6 +1199,12 @@ export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [] }) =
           reviewedBy: d.reviewedBy || null,
           rejectionReason: d.rejectionReason || null,
         });
+      }
+    }
+
+    for (const w of seededWithdrawals) {
+      if (w && w.id) {
+        stmtInsertIgnoreWithdrawal.run(withdrawalToParams(w));
       }
     }
 
