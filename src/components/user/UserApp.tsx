@@ -1,5 +1,5 @@
 import { Bell, Calendar, CheckCircle2, Clock, Headphones, Home, ShoppingBag, User as UserIcon, X } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CustomerNotice, DepositNavigationParams } from '../../types';
 import {
@@ -27,50 +27,63 @@ export const UserApp: React.FC = () => {
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [menuVisitKey, setMenuVisitKey] = useState<number>(0);
   const [unreadNotices, setUnreadNotices] = useState<CustomerNotice[]>([]);
-  const [dismissedNoticeIds, setDismissedNoticeIds] = useState<Set<string>>(new Set());
+  const dismissedNoticeIdsRef = useRef<Set<string>>(new Set());
 
-  // Fetch unread Admin Messages / Events when customer opens their account
+  // Fetch unread Admin Messages / Events immediately on login, page load, focus, and polling
   useEffect(() => {
-    if (!currentUser?.uid) {
+    dismissedNoticeIdsRef.current = new Set();
+    if (!currentUser?.uid && !currentUser?.id) {
       setUnreadNotices([]);
       return;
     }
     let mounted = true;
     const loadUnreadNotices = async () => {
       const list = await fetchCustomerNotices({
-        userUid: currentUser.uid,
+        userUid: currentUser?.uid,
+        userId: currentUser?.id,
         unreadOnly: true,
       });
       if (mounted) {
-        setUnreadNotices(list.filter((n) => !dismissedNoticeIds.has(n.id)));
+        setUnreadNotices(list.filter((n) => !dismissedNoticeIdsRef.current.has(n.id)));
       }
     };
     loadUnreadNotices();
-    const timer = setInterval(loadUnreadNotices, 8000);
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        loadUnreadNotices();
+      }
+    };
+    const handleNoticeEvent = () => loadUnreadNotices();
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('tradeweb_customer_notices_updated', handleNoticeEvent);
+    const timer = setInterval(loadUnreadNotices, 3000);
+
     return () => {
       mounted = false;
       clearInterval(timer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('tradeweb_customer_notices_updated', handleNoticeEvent);
     };
-  }, [currentUser?.uid, dismissedNoticeIds, fetchCustomerNotices]);
+  }, [currentUser?.uid, currentUser?.id, fetchCustomerNotices]);
 
   const handleAcknowledgeNotice = async (notice: CustomerNotice) => {
-    setDismissedNoticeIds((prev) => new Set(prev).add(notice.id));
+    dismissedNoticeIdsRef.current.add(notice.id);
     setUnreadNotices((prev) => prev.filter((n) => n.id !== notice.id));
-    if (currentUser?.uid) {
-      await acknowledgeCustomerNotices(currentUser.uid, [notice.id]);
+    if (currentUser?.uid || currentUser?.id) {
+      await acknowledgeCustomerNotices(currentUser.uid || '', [notice.id], currentUser.id);
     }
   };
 
   const handleAcknowledgeAllNotices = async () => {
     const ids = unreadNotices.map((n) => n.id);
-    setDismissedNoticeIds((prev) => {
-      const next = new Set(prev);
-      ids.forEach((id) => next.add(id));
-      return next;
-    });
+    ids.forEach((id) => dismissedNoticeIdsRef.current.add(id));
     setUnreadNotices([]);
-    if (currentUser?.uid && ids.length > 0) {
-      await acknowledgeCustomerNotices(currentUser.uid, ids);
+    if ((currentUser?.uid || currentUser?.id) && ids.length > 0) {
+      await acknowledgeCustomerNotices(currentUser.uid || '', ids, currentUser.id);
     }
   };
 
@@ -298,7 +311,7 @@ export const UserApp: React.FC = () => {
             ? 'Official Notice'
             : 'Message from Support';
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in select-none">
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in select-none">
             <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl overflow-hidden border border-amber-300">
               <div className="bg-gradient-to-r from-[#7a0a14] to-[#56060d] px-5 py-4 flex items-center justify-between text-white">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -309,7 +322,7 @@ export const UserApp: React.FC = () => {
                     <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 block">
                       {typeLabel}
                     </span>
-                    <h3 className="text-sm font-black truncate">{activeNotice.title}</h3>
+                    <h3 className="text-sm font-black line-clamp-2 leading-snug">{activeNotice.title}</h3>
                   </div>
                 </div>
                 <button

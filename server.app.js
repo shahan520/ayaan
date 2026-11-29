@@ -56,6 +56,7 @@ import {
   insertCustomerNotice,
   getCustomerNotices,
   markCustomerNoticesRead,
+  markCustomerNoticeReadById,
   deleteCustomerNotice,
   runTransaction,
   closeDatabase,
@@ -1131,14 +1132,36 @@ app.get('/api/agents/:uid/details', (req, res) => {
 
 /**
  * GET /api/customer-notices
- * Fetch admin-to-customer messages & events (optionally filtered by userUid and unreadOnly=1)
+ * Fetch admin-to-customer messages & events (optionally filtered by userUid / userId and unreadOnly=1)
  */
 app.get('/api/customer-notices', (req, res) => {
   try {
     const userUid = req.query?.userUid ? String(req.query.userUid).trim() : '';
+    const userId = req.query?.userId ? String(req.query.userId).trim() : '';
     const unreadOnly = req.query?.unreadOnly === '1' || req.query?.unreadOnly === 'true';
     const notices = getCustomerNotices({
       userUid: userUid || undefined,
+      userId: userId || undefined,
+      unreadOnly,
+    });
+    return res.json({ success: true, notices });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to load customer notices.' });
+  }
+});
+
+/**
+ * GET /api/customer-notices/:userUid
+ * Fetch targeted messages & events for a specific customer UID or ID (supports ?unreadOnly=1)
+ */
+app.get('/api/customer-notices/:userUid', (req, res) => {
+  try {
+    const userUid = req.params?.userUid ? String(req.params.userUid).trim() : '';
+    const userId = req.query?.userId ? String(req.query.userId).trim() : '';
+    const unreadOnly = req.query?.unreadOnly === '1' || req.query?.unreadOnly === 'true';
+    const notices = getCustomerNotices({
+      userUid: userUid || undefined,
+      userId: userId || undefined,
       unreadOnly,
     });
     return res.json({ success: true, notices });
@@ -1155,13 +1178,21 @@ app.post('/api/customer-notices/send', (req, res) => {
   try {
     const {
       targetUserUids,
+      targetUserIds,
+      targetUsers,
       title,
       message,
       eventType = 'message',
       senderAdmin = 'Admin',
     } = req.body || {};
 
-    if (!Array.isArray(targetUserUids) || targetUserUids.length === 0) {
+    const rawTargets = Array.isArray(targetUserUids) && targetUserUids.length > 0
+      ? targetUserUids
+      : Array.isArray(targetUserIds)
+      ? targetUserIds
+      : [];
+
+    if (rawTargets.length === 0) {
       return res.status(400).json({
         success: false,
         message: 'Please select at least one individual customer account.',
@@ -1188,22 +1219,56 @@ app.post('/api/customer-notices/send', (req, res) => {
     const cleanSender = String(senderAdmin || 'Admin').trim().slice(0, 64) || 'Admin';
 
     const uniqueUids = Array.from(
-      new Set(targetUserUids.map((u) => String(u || '').trim()).filter(Boolean))
+      new Set(rawTargets.map((u) => String(u || '').trim()).filter(Boolean))
     );
     if (uniqueUids.length === 0) {
       return res.status(400).json({ success: false, message: 'No valid customer UIDs provided.' });
     }
 
+    const targetMetaByKey = new Map();
+    if (Array.isArray(targetUsers)) {
+      for (const item of targetUsers) {
+        if (!item || typeof item !== 'object') continue;
+        const itemUid = String(item.uid || '').trim();
+        const itemId = String(item.id || '').trim();
+        if (itemUid) targetMetaByKey.set(itemUid, item);
+        if (itemId) targetMetaByKey.set(itemId, item);
+      }
+    }
+
     const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
     const created = runTransaction(() => {
       const results = [];
-      for (const uid of uniqueUids) {
-        const target = findUserByIdentifier({ uid, id: uid });
-        if (!target) continue;
+      const seenResolvedTargets = new Set();
+
+      for (const rawTarget of uniqueUids) {
+        const strippedTarget = rawTarget.startsWith('user_') && rawTarget.length > 5
+          ? rawTarget.slice(5)
+          : rawTarget;
+
+        const target =
+          findUserByIdentifier({ uid: rawTarget, id: rawTarget, username: rawTarget }) ||
+          findUserByIdentifier({ uid: strippedTarget, id: strippedTarget });
+
+        const meta = targetMetaByKey.get(rawTarget) || targetMetaByKey.get(strippedTarget);
+        const resolvedUid = target
+          ? String(target.uid)
+          : meta?.uid
+          ? String(meta.uid).trim()
+          : strippedTarget || rawTarget;
+        const resolvedUsername = target
+          ? String(target.username || resolvedUid)
+          : meta?.username
+          ? String(meta.username).trim()
+          : resolvedUid;
+
+        if (!resolvedUid || seenResolvedTargets.has(resolvedUid)) continue;
+        seenResolvedTargets.add(resolvedUid);
+
         const inserted = insertCustomerNotice({
-          id: `ntc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${target.uid}`,
-          targetUserUid: String(target.uid),
-          targetUsername: target.username,
+          id: `ntc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${resolvedUid}`,
+          targetUserUid: resolvedUid,
+          targetUsername: resolvedUsername,
           senderAdmin: cleanSender,
           title: cleanTitle,
           message: cleanMessage,
@@ -1233,22 +1298,60 @@ app.post('/api/customer-notices/send', (req, res) => {
 });
 
 /**
- * POST /api/customer-notices/acknowledge
+ * POST /api/customer-notices/acknowledge & /api/customer-notices/read
  * Marks customer notice(s) as read/acknowledged in SQLite when user closes the pop-up
  */
-app.post('/api/customer-notices/acknowledge', (req, res) => {
+const handleAcknowledgeNotices = (req, res) => {
   try {
-    const { userUid, noticeIds } = req.body || {};
+    const { userUid, userId, noticeIds, noticeId } = req.body || {};
     const cleanUid = String(userUid || '').trim();
-    if (!cleanUid) {
-      return res.status(400).json({ success: false, message: 'userUid is required.' });
+    const cleanUserId = String(userId || '').trim();
+    const resolvedNoticeIds = Array.isArray(noticeIds)
+      ? noticeIds
+      : noticeId
+      ? [String(noticeId)]
+      : undefined;
+
+    if (!cleanUid && !cleanUserId && (!resolvedNoticeIds || resolvedNoticeIds.length === 0)) {
+      return res.status(400).json({ success: false, message: 'userUid or noticeIds is required.' });
     }
-    const updatedCount = markCustomerNoticesRead({ userUid: cleanUid, noticeIds });
+    const updatedCount = markCustomerNoticesRead({
+      userUid: cleanUid || undefined,
+      userId: cleanUserId || undefined,
+      noticeIds: resolvedNoticeIds,
+    });
     return res.json({ success: true, updatedCount });
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Failed to acknowledge notice.' });
   }
-});
+};
+
+app.post('/api/customer-notices/acknowledge', handleAcknowledgeNotices);
+app.post('/api/customer-notices/read', handleAcknowledgeNotices);
+
+const handleAcknowledgeSingleNotice = (req, res) => {
+  try {
+    const id = String(req.params?.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Notice ID is required.' });
+    }
+    const { userUid, userId } = req.body || {};
+    const updatedCount = markCustomerNoticeReadById(id, {
+      userUid: userUid ? String(userUid).trim() : undefined,
+      userId: userId ? String(userId).trim() : undefined,
+    });
+    if (updatedCount === null) {
+      return res.status(404).json({ success: false, message: 'Notice not found.' });
+    }
+    return res.json({ success: true, updatedCount });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to mark notice as read.' });
+  }
+};
+
+app.post('/api/customer-notices/:id/acknowledge', handleAcknowledgeSingleNotice);
+app.post('/api/customer-notices/:id/read', handleAcknowledgeSingleNotice);
+app.patch('/api/customer-notices/:id/read', handleAcknowledgeSingleNotice);
 
 /**
  * DELETE /api/customer-notices/:id

@@ -1260,6 +1260,39 @@ const rowToCustomerNotice = (row) => {
   };
 };
 
+const resolveNoticeTargetKeys = ({ userUid, userId } = {}) => {
+  const keys = new Set();
+  const addCandidate = (val) => {
+    const clean = String(val || '').trim();
+    if (!clean) return;
+    keys.add(clean);
+    if (clean.startsWith('user_') && clean.length > 5) {
+      keys.add(clean.slice(5));
+    }
+  };
+
+  addCandidate(userUid);
+  addCandidate(userId);
+
+  const matchedUser =
+    findUserByIdentifier({
+      uid: userUid ? String(userUid).trim().replace(/^user_/, '') : undefined,
+      id: userId || userUid,
+    }) ||
+    findUserByIdentifier({
+      uid: userId ? String(userId).trim().replace(/^user_/, '') : undefined,
+      id: userUid || userId,
+    });
+
+  if (matchedUser) {
+    addCandidate(matchedUser.uid);
+    addCandidate(matchedUser.id);
+    keys.add(`user_${matchedUser.uid}`);
+  }
+
+  return Array.from(keys);
+};
+
 export const insertCustomerNotice = (notice) => {
   const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
   const id = String(notice.id || 'ntc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
@@ -1284,19 +1317,32 @@ export const insertCustomerNotice = (notice) => {
   return rowToCustomerNotice(row);
 };
 
-export const getCustomerNotices = ({ userUid, unreadOnly } = {}) => {
-  if (userUid && unreadOnly) {
+export const getCustomerNotices = ({ userUid, userId, unreadOnly } = {}) => {
+  const hasFilter = Boolean((userUid && String(userUid).trim()) || (userId && String(userId).trim()));
+  if (hasFilter) {
+    const keys = resolveNoticeTargetKeys({ userUid, userId });
+    if (keys.length === 0) return [];
+    const placeholders = keys.map(() => '?').join(', ');
+    if (unreadOnly) {
+      return db
+        .prepare(
+          `SELECT * FROM customer_notices WHERE targetUserUid IN (${placeholders}) AND isRead = 0 ORDER BY createdAt DESC, rowid DESC`
+        )
+        .all(...keys)
+        .map(rowToCustomerNotice);
+    }
     return db
       .prepare(
-        'SELECT * FROM customer_notices WHERE targetUserUid = ? AND isRead = 0 ORDER BY createdAt DESC, rowid DESC'
+        `SELECT * FROM customer_notices WHERE targetUserUid IN (${placeholders}) ORDER BY createdAt DESC, rowid DESC`
       )
-      .all(String(userUid))
+      .all(...keys)
       .map(rowToCustomerNotice);
   }
-  if (userUid) {
+
+  if (unreadOnly) {
     return db
-      .prepare('SELECT * FROM customer_notices WHERE targetUserUid = ? ORDER BY createdAt DESC, rowid DESC')
-      .all(String(userUid))
+      .prepare('SELECT * FROM customer_notices WHERE isRead = 0 ORDER BY createdAt DESC, rowid DESC')
+      .all()
       .map(rowToCustomerNotice);
   }
   return db
@@ -1305,25 +1351,46 @@ export const getCustomerNotices = ({ userUid, unreadOnly } = {}) => {
     .map(rowToCustomerNotice);
 };
 
-export const markCustomerNoticesRead = ({ userUid, noticeIds } = {}) => {
-  const cleanUid = String(userUid || '').trim();
-  if (!cleanUid) return 0;
+export const markCustomerNoticesRead = ({ userUid, userId, noticeIds } = {}) => {
+  const keys = resolveNoticeTargetKeys({ userUid, userId });
   const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
-  if (Array.isArray(noticeIds) && noticeIds.length > 0) {
-    const cleanIds = noticeIds.map((id) => String(id).trim()).filter(Boolean);
-    if (cleanIds.length === 0) return 0;
-    const placeholders = cleanIds.map(() => '?').join(', ');
+  const cleanIds = Array.isArray(noticeIds)
+    ? noticeIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+
+  if (cleanIds.length > 0) {
+    const idPlaceholders = cleanIds.map(() => '?').join(', ');
+    if (keys.length > 0) {
+      const keyPlaceholders = keys.map(() => '?').join(', ');
+      const info = db
+        .prepare(
+          `UPDATE customer_notices SET isRead = 1, readAt = ? WHERE targetUserUid IN (${keyPlaceholders}) AND id IN (${idPlaceholders})`
+        )
+        .run(nowStr, ...keys, ...cleanIds);
+      return info.changes || 0;
+    }
     const info = db
-      .prepare(
-        `UPDATE customer_notices SET isRead = 1, readAt = ? WHERE targetUserUid = ? AND id IN (${placeholders})`
-      )
-      .run(nowStr, cleanUid, ...cleanIds);
+      .prepare(`UPDATE customer_notices SET isRead = 1, readAt = ? WHERE id IN (${idPlaceholders})`)
+      .run(nowStr, ...cleanIds);
     return info.changes || 0;
   }
+
+  if (keys.length === 0) return 0;
+  const keyPlaceholders = keys.map(() => '?').join(', ');
   const info = db
-    .prepare('UPDATE customer_notices SET isRead = 1, readAt = ? WHERE targetUserUid = ? AND isRead = 0')
-    .run(nowStr, cleanUid);
+    .prepare(
+      `UPDATE customer_notices SET isRead = 1, readAt = ? WHERE targetUserUid IN (${keyPlaceholders}) AND isRead = 0`
+    )
+    .run(nowStr, ...keys);
   return info.changes || 0;
+};
+
+export const markCustomerNoticeReadById = (id, { userUid, userId } = {}) => {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return 0;
+  const existing = db.prepare('SELECT id FROM customer_notices WHERE id = ?').get(cleanId);
+  if (!existing) return null;
+  return markCustomerNoticesRead({ userUid, userId, noticeIds: [cleanId] });
 };
 
 export const deleteCustomerNotice = (id) => {

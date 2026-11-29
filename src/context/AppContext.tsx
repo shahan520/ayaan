@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   INITIAL_ADMINS,
   INITIAL_AUDIT_LOGS,
@@ -193,6 +193,7 @@ interface AppContextType {
   ) => Promise<{ success: boolean; details?: AgentReferralDetails; message?: string }>;
   fetchCustomerNotices: (opts?: {
     userUid?: string;
+    userId?: string;
     unreadOnly?: boolean;
   }) => Promise<CustomerNotice[]>;
   sendCustomerNotice: (data: {
@@ -203,7 +204,8 @@ interface AppContextType {
   }) => Promise<{ success: boolean; message?: string; count?: number; notices?: CustomerNotice[] }>;
   acknowledgeCustomerNotices: (
     userUid: string,
-    noticeIds?: string[]
+    noticeIds?: string[],
+    userId?: string
   ) => Promise<{ success: boolean }>;
   deleteCustomerNotice: (id: string) => Promise<{ success: boolean; message?: string }>;
   toggleUserWorkPermission: (
@@ -4026,23 +4028,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const fetchCustomerNotices = async (opts?: {
+  const fetchCustomerNotices = useCallback(async (opts?: {
     userUid?: string;
+    userId?: string;
     unreadOnly?: boolean;
   }): Promise<CustomerNotice[]> => {
     try {
       const params = new URLSearchParams();
       if (opts?.userUid) params.set('userUid', String(opts.userUid));
+      if (opts?.userId) params.set('userId', String(opts.userId));
       if (opts?.unreadOnly) params.set('unreadOnly', '1');
       const qs = params.toString();
-      const resp = await fetch(getApiUrl(`/api/customer-notices${qs ? `?${qs}` : ''}`));
+      const resp = await fetch(getApiUrl(`/api/customer-notices${qs ? `?${qs}` : ''}`), {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
       const data = await resp.json().catch(() => null);
       if (resp.ok && data?.success && Array.isArray(data.notices)) {
         return data.notices;
       }
     } catch {}
     return [];
-  };
+  }, []);
 
   const sendCustomerNotice = async (data: {
     targetUserUids: string[];
@@ -4054,11 +4061,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, message: 'Permission denied: Cannot send customer messages.' };
     }
     try {
+      const selectedSet = new Set(data.targetUserUids.map((v) => String(v).trim()));
+      const targetUsers = users
+        .filter((u) => selectedSet.has(String(u.uid)) || selectedSet.has(String(u.id)))
+        .map((u) => ({ uid: String(u.uid), id: String(u.id), username: u.username }));
+
       const resp = await fetch(getApiUrl('/api/customer-notices/send'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        cache: 'no-store',
         body: JSON.stringify({
           ...data,
+          targetUsers,
           senderAdmin: currentAdmin.username || 'Admin',
         }),
       });
@@ -4071,6 +4085,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Sent "${data.title}" (${data.eventType || 'message'}) to ${result.count} customer(s): ${data.targetUserUids.join(', ')}`,
         data.targetUserUids.length === 1 ? data.targetUserUids[0] : undefined
       );
+      try {
+        window.dispatchEvent(new CustomEvent('tradeweb_customer_notices_updated'));
+      } catch {}
       return {
         success: true,
         message: result.message || `Sent to ${result.count} customer(s).`,
@@ -4082,21 +4099,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const acknowledgeCustomerNotices = async (
+  const acknowledgeCustomerNotices = useCallback(async (
     userUid: string,
-    noticeIds?: string[]
+    noticeIds?: string[],
+    userId?: string
   ): Promise<{ success: boolean }> => {
     try {
       const resp = await fetch(getApiUrl('/api/customer-notices/acknowledge'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userUid, noticeIds }),
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ userUid, userId, noticeIds }),
       });
       return { success: resp.ok };
     } catch {
       return { success: false };
     }
-  };
+  }, []);
 
   const deleteCustomerNotice = async (
     id: string
