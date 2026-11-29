@@ -14,7 +14,6 @@ import {
   ShieldAlert,
   Sparkles,
   Wallet,
-  Zap,
 } from 'lucide-react';
 import React, { useState } from 'react';
 import { useApp } from '../../../context/AppContext';
@@ -43,7 +42,6 @@ export const WithdrawalPage: React.FC<Props> = ({
     bindWallet,
     removeWallet,
     setWithdrawalPassword,
-    addCompletedTasks,
   } = useApp();
 
   const isDemoAccount =
@@ -59,9 +57,10 @@ export const WithdrawalPage: React.FC<Props> = ({
     currentUser?.withdrawalPassword && String(currentUser.withdrawalPassword).trim().length > 0
   );
 
-  // Account lock & tax condition checks
+  // Account lock, task permission, & tax condition checks
   const isAccountLocked = !!currentUser?.isLockedAccount;
-  const isCycleCompleted = currentCycleTasks >= 25;
+  const requiresCycleCompletion = currentUser?.workPermission === true;
+  const isCycleCompleted = !requiresCycleCompletion || currentCycleTasks >= 25;
   const isTaxPending =
     isCycleCompleted &&
     (Boolean(currentUser?.isVipAccount) || (currentUser?.balance ?? 0) >= 50000) &&
@@ -75,6 +74,12 @@ export const WithdrawalPage: React.FC<Props> = ({
       setShowTaxModal(true);
     } else if (!isCycleCompleted) {
       setShowTaxModal(false);
+    }
+    if (isCycleCompleted) {
+      setShowTaskModal(false);
+      setWithdrawError((prev) =>
+        prev === 'Please complete 25 orders first, then you can withdraw.' ? '' : prev
+      );
     }
   }, [isAccountLocked, isTaxPending, isCycleCompleted]);
 
@@ -113,6 +118,21 @@ export const WithdrawalPage: React.FC<Props> = ({
   const [withdrawError, setWithdrawError] = useState<string>('');
   const [withdrawSuccess, setWithdrawSuccess] = useState<boolean>(false);
   const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState<boolean>(false);
+  const errorBannerRef = React.useRef<HTMLDivElement | null>(null);
+
+  const visibleWithdrawError =
+    withdrawError === 'Please complete 25 orders first, then you can withdraw.' &&
+    (!requiresCycleCompletion || currentCycleTasks >= 25)
+      ? ''
+      : withdrawError;
+
+  React.useEffect(() => {
+    if (visibleWithdrawError && errorBannerRef.current) {
+      try {
+        errorBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch {}
+    }
+  }, [visibleWithdrawError]);
 
   // --------------------------------------------------------------------------
   // STEP 2 SUBMIT: Bind E-Wallet
@@ -200,9 +220,9 @@ export const WithdrawalPage: React.FC<Props> = ({
       return;
     }
 
-    // Rule 2: Incomplete Cycle Withdrawal Restriction (< 25 tasks in active work cycle)
+    // Rule 2: Incomplete Cycle Withdrawal Restriction (only when task/order permission is enabled)
     // Always enforce 25 completed orders first before triggering any Mandatory Tax Notice.
-    if ((currentUser?.currentCycleTasks ?? 0) < 25) {
+    if (requiresCycleCompletion && (currentUser?.currentCycleTasks ?? 0) < 25) {
       setWithdrawError('Please complete 25 orders first, then you can withdraw.');
       setShowTaskModal(true);
       return;
@@ -251,7 +271,12 @@ export const WithdrawalPage: React.FC<Props> = ({
     try {
       const res = await submitWithdrawal(num, withdrawalPasswordInput);
       if (res.success) {
+        setWithdrawError('');
+        setShowTaskModal(false);
         setWithdrawSuccess(true);
+        try {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch {}
       } else {
         if (res.message === 'ACCOUNT_LOCKED') {
           setShowLockedModal(true);
@@ -262,16 +287,21 @@ export const WithdrawalPage: React.FC<Props> = ({
           res.message === 'Please complete 25 orders first, then you can withdraw.' ||
           res.message === 'Please complete all 25 orders in your current task cycle before initiating a withdrawal.'
         ) {
-          setWithdrawError('Please complete 25 orders first, then you can withdraw.');
           setShowTaskModal(true);
+          setWithdrawError('Please complete 25 orders first, then you can withdraw.');
         } else if (res.message === 'NO_WITHDRAWAL_PASSWORD_SET') {
           setCurrentStep(3);
         } else if (res.message === 'NO_WALLET_SET') {
           setCurrentStep(2);
         } else {
-          setWithdrawError(res.message || 'Withdrawal failed.');
+          setWithdrawError(res.message || 'Withdrawal failed. Please try again.');
+          try {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } catch {}
         }
       }
+    } catch {
+      setWithdrawError('Unable to submit withdrawal right now. Please try again.');
     } finally {
       setIsSubmittingWithdrawal(false);
     }
@@ -336,14 +366,17 @@ export const WithdrawalPage: React.FC<Props> = ({
         {/* Top Header */}
         <div className="bg-white sticky top-0 z-20 flex items-center px-4 md:px-8 py-3 border-b border-slate-200 w-full">
           <button
-            onClick={onBack}
+            onClick={() => {
+              if (hasWallet && hasWithdrawalPassword) setCurrentStep(4);
+              else onBack();
+            }}
             className="p-1 -ml-1 text-slate-900 hover:text-black transition-colors cursor-pointer"
             aria-label="Back"
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
           </button>
           <h1 className="flex-1 text-center font-bold text-slate-900 text-base pr-4">
-            Add E-Wallet
+            {hasWallet ? 'Change E-Wallet' : 'Add E-Wallet'}
           </h1>
         </div>
 
@@ -433,7 +466,10 @@ export const WithdrawalPage: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={onBack}
+              onClick={() => {
+                if (hasWallet && hasWithdrawalPassword) setCurrentStep(4);
+                else onBack();
+              }}
               className="w-full py-2.5 text-xs font-semibold text-slate-500 hover:text-black transition-colors cursor-pointer text-center"
             >
               Cancel
@@ -736,12 +772,16 @@ export const WithdrawalPage: React.FC<Props> = ({
         ) : (
           <form
             onSubmit={handleWithdraw}
+            noValidate
             className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-4"
           >
-            {withdrawError && (
-              <div className="p-3 bg-red-50 border border-red-300 text-red-950 font-bold text-xs rounded-xl flex items-start gap-2">
+            {visibleWithdrawError && (
+              <div
+                ref={errorBannerRef}
+                className="p-3 bg-red-50 border border-red-300 text-red-950 font-bold text-xs rounded-xl flex items-start gap-2"
+              >
                 <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
-                <span>{withdrawError}</span>
+                <span>{visibleWithdrawError}</span>
               </div>
             )}
 
@@ -851,15 +891,17 @@ export const WithdrawalPage: React.FC<Props> = ({
               <p>• Verified payouts processed via TRC-20 payment gateway</p>
               <p>
                 • Active Cycle Orders:{' '}
-                <strong className={currentCycleTasks >= 25 ? 'text-emerald-700' : 'text-amber-800'}>
-                  {currentCycleTasks >= 25
+                <strong className={isCycleCompleted ? 'text-emerald-700' : 'text-amber-800'}>
+                  {!requiresCycleCompletion
+                    ? 'Not Required (Withdrawal Unlocked)'
+                    : currentCycleTasks >= 25
                     ? '25/25 Completed (Withdrawal Unlocked)'
                     : `${currentCycleTasks}/25 Completed (Withdrawal Restricted)`}
                 </strong>
               </p>
             </div>
 
-            {currentCycleTasks < 25 && (
+            {requiresCycleCompletion && currentCycleTasks < 25 && (
               <div
                 onClick={() => setShowTaskModal(true)}
                 className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex items-center justify-between text-xs text-amber-900 cursor-pointer hover:bg-amber-100 transition-colors"
@@ -1052,8 +1094,9 @@ export const WithdrawalPage: React.FC<Props> = ({
     );
   }
 
-  // Helper renderer for Incomplete Task Cycle Modal (< 25 tasks in active cycle)
+  // Helper renderer for Incomplete Task Cycle Modal (< 25 tasks in active cycle, only when WORK AUTH is Approved)
   function renderTaskModal() {
+    if (!requiresCycleCompletion || currentCycleTasks >= 25) return null;
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in select-none">
         <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-6 text-center space-y-4 border border-amber-300">
@@ -1096,21 +1139,6 @@ export const WithdrawalPage: React.FC<Props> = ({
               className="w-full py-3 rounded-xl bg-[#7a0a14] hover:bg-[#5e070e] text-white text-xs font-black transition-colors shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <span>Go to Tasks (Menu)</span>
-            </button>
-
-            {/* Fast Simulation helper */}
-            <button
-              type="button"
-              onClick={() => {
-                addCompletedTasks(5);
-                if (currentCycleTasks + 5 >= 25) {
-                  setShowTaskModal(false);
-                }
-              }}
-              className="w-full py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Zap className="w-3.5 h-3.5 text-amber-700" />
-              <span>+5 Cycle Tasks (Simulation Shortcut)</span>
             </button>
 
             <button

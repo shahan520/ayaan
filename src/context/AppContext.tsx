@@ -12,13 +12,16 @@ import {
 import { generateTieredMatchedProducts, generateComboOrderProducts } from '../data/productCatalog';
 import { getPlatformBalanceValidationMessage } from '../utils/balanceValidation';
 import { generateHybridComboSchedule, resolveComboDollarAmounts } from '../utils/comboGenerator';
-import { LanguageCode, translations } from '../utils/i18n';
+import { LanguageCode, normalizeLanguageCode, translations } from '../utils/i18n';
 import { getApiUrl, renderKeepAlive } from '../utils/apiConfig';
 import {
   AdminPermission,
   AdminUser,
+  AgentReferralDetails,
   AuditLog,
   CustomComboRule,
+  CustomerNotice,
+  CustomerNoticeEventType,
   DEMO_TRC20_ADDRESS_POOL,
   DepositRecord,
   GrabbedOrder,
@@ -178,6 +181,31 @@ interface AppContextType {
     demoWalletAddress?: string;
     workPermission?: boolean;
   }) => { success: boolean; message?: string; user?: User };
+  createAgentAccount: (data: {
+    username: string;
+    password?: string;
+    inviteCode?: string;
+    initialBalance?: number;
+    workPermission?: boolean;
+  }) => Promise<{ success: boolean; message?: string; user?: User }>;
+  fetchAgentDetails: (
+    agentUid: string
+  ) => Promise<{ success: boolean; details?: AgentReferralDetails; message?: string }>;
+  fetchCustomerNotices: (opts?: {
+    userUid?: string;
+    unreadOnly?: boolean;
+  }) => Promise<CustomerNotice[]>;
+  sendCustomerNotice: (data: {
+    targetUserUids: string[];
+    title: string;
+    message: string;
+    eventType?: CustomerNoticeEventType;
+  }) => Promise<{ success: boolean; message?: string; count?: number; notices?: CustomerNotice[] }>;
+  acknowledgeCustomerNotices: (
+    userUid: string,
+    noticeIds?: string[]
+  ) => Promise<{ success: boolean }>;
+  deleteCustomerNotice: (id: string) => Promise<{ success: boolean; message?: string }>;
   toggleUserWorkPermission: (
     userId: string
   ) => { success: boolean; message?: string; workPermission?: boolean };
@@ -213,6 +241,7 @@ interface AppContextType {
       expectedIncome?: number;
     };
   }) => Promise<{ success: boolean; message?: string }>;
+  deleteUserAccount: (userId: string) => Promise<{ success: boolean; message?: string }>;
   updateSystemConfig: (newConfig: Partial<SystemConfig>) => void;
   resetAllData: () => void;
 }
@@ -247,11 +276,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     try {
       const parsed = JSON.parse(saved) as User[];
+      let deletedUidSet = new Set<string>();
+      try {
+        const deletedRaw = localStorage.getItem('tradeweb_deleted_user_uids');
+        if (deletedRaw) {
+          const parsedDel = JSON.parse(deletedRaw);
+          if (Array.isArray(parsedDel)) {
+            deletedUidSet = new Set(parsedDel.map((v) => String(v)));
+          }
+        }
+      } catch {}
       const legacyIds = new Set(['user_2', 'user_3', 'user_l2_1', 'user_l2_2', 'user_l3_1']);
-      const filteredParsed = parsed.filter((u) => !legacyIds.has(u.id));
+      const filteredParsed = parsed.filter(
+        (u) => !legacyIds.has(u.id) && !deletedUidSet.has(String(u.uid))
+      );
       const existingIds = new Set(filteredParsed.map((u) => u.id));
       const existingUids = new Set(filteredParsed.map((u) => String(u.uid)));
-      const missingInitial = INITIAL_USERS.filter((u) => !existingIds.has(u.id) && !existingUids.has(String(u.uid)));
+      const missingInitial = INITIAL_USERS.filter(
+        (u) =>
+          !existingIds.has(u.id) &&
+          !existingUids.has(String(u.uid)) &&
+          !deletedUidSet.has(String(u.uid))
+      );
       const combined = [...filteredParsed, ...missingInitial];
       return combined.map((u) => {
         const isNewDay = u.lastActiveDate && u.lastActiveDate !== today;
@@ -401,16 +447,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Language & i18n
   const [language, setLanguageState] = useState<LanguageCode>(() => {
     const saved = localStorage.getItem('app_language');
-    return (saved as LanguageCode) || 'en';
+    return normalizeLanguageCode(saved);
   });
 
   const setLanguage = (lang: LanguageCode) => {
-    setLanguageState(lang);
-    localStorage.setItem('app_language', lang);
+    const normalized = normalizeLanguageCode(lang);
+    setLanguageState(normalized);
+    localStorage.setItem('app_language', normalized);
   };
 
   const t = (key: string): string => {
-    return translations[language]?.[key] || translations['en']?.[key] || key;
+    return translations[language]?.[key] || translations['en-GB']?.[key] || key;
   };
 
   const updateUserAvatar = (avatarUrl: string) => {
@@ -510,23 +557,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => renderKeepAlive.stop();
   }, []);
 
-  // Track timestamps of in-flight/recent local user and withdrawal mutations so 3s background polling never clobbers optimistic updates
+  // Track timestamps and in-flight promises of local user/withdrawal mutations so polling or submitWithdrawal never races
   const pendingUserMutationAt = useRef<Record<string, number>>({});
+  const pendingUserUpdatePromisesRef = useRef<Record<string, Promise<unknown> | undefined>>({});
   const pendingWithdrawalMutationAt = useRef<Record<string, number>>({});
   const processingWithdrawalIds = useRef<Set<string>>(new Set());
 
   // Helper to persist state modifications immediately to the centralized backend database
   const syncUserUpdateToBackend = (userUid: string, updates: Partial<User>) => {
     try {
-      if (userUid) {
-        pendingUserMutationAt.current[String(userUid)] = Date.now();
+      const uidKey = String(userUid || '');
+      if (uidKey) {
+        pendingUserMutationAt.current[uidKey] = Date.now();
       }
-      fetch(getApiUrl('/api/users/update'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid: userUid, updates }),
-      }).catch(() => {});
-    } catch {}
+      const prevPromise = uidKey ? pendingUserUpdatePromisesRef.current[uidKey] : undefined;
+      const runUpdate = () => {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+        return fetch(getApiUrl('/api/users/update'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: userUid, updates }),
+          signal: controller ? controller.signal : undefined,
+        })
+          .catch(() => {})
+          .finally(() => {
+            if (timer) clearTimeout(timer);
+          });
+      };
+      const nextPromise = prevPromise ? prevPromise.then(runUpdate, runUpdate) : runUpdate();
+      if (uidKey) {
+        pendingUserUpdatePromisesRef.current[uidKey] = nextPromise;
+      }
+      return nextPromise;
+    } catch {
+      return Promise.resolve();
+    }
   };
 
   // Real-time synchronization of users, deposits, withdrawals & invite codes across devices, tabs, and backend persistent store
@@ -541,12 +607,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           fetch(getApiUrl('/api/orders')).then((r) => r.json()).catch(() => null),
         ]);
 
-        if (usersRes && usersRes.success && Array.isArray(usersRes.users) && usersRes.users.length > 0) {
+        if (usersRes && usersRes.success && Array.isArray(usersRes.users)) {
+          const remoteUids = new Set((usersRes.users as User[]).map((u) => String(u.uid)));
+          const nowMs = Date.now();
+          let deletedActiveUser = false;
+
           setUsers((prev) => {
             const prevMap = new Map(prev.map((u) => [String(u.uid), u]));
             let hasChanges = false;
             const newUsersToPrepend: User[] = [];
-            const nowMs = Date.now();
 
             usersRes.users.forEach((remoteUser: User) => {
               const remoteUid = String(remoteUser.uid);
@@ -578,6 +647,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 isVipAccount: remoteUser.isVipAccount === true,
                 isLockedAccount: remoteUser.isLockedAccount === true,
                 isDemoAccount: remoteUser.isDemoAccount === true || remoteUser.referredBy === 'ADMIN_DEMO',
+                isAgentAccount: remoteUser.isAgentAccount === true || remoteUser.referredBy === 'ADMIN_AGENT',
                 customCombos: Array.isArray(remoteUser.customCombos) ? remoteUser.customCombos : [],
                 cycleNumber: typeof remoteUser.cycleNumber === 'number' && remoteUser.cycleNumber >= 1 ? remoteUser.cycleNumber : 1,
               };
@@ -618,6 +688,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   existing.isVipAccount !== normalizedRemote.isVipAccount ||
                   existing.isLockedAccount !== normalizedRemote.isLockedAccount ||
                   Boolean(existing.isDemoAccount) !== Boolean(normalizedRemote.isDemoAccount) ||
+                  Boolean(existing.isAgentAccount) !== Boolean(normalizedRemote.isAgentAccount) ||
+                  existing.inviteCode !== normalizedRemote.inviteCode ||
                   existing.currentCycleTasks !== normalizedRemote.currentCycleTasks ||
                   existing.completedTasksCount !== normalizedRemote.completedTasksCount ||
                   existing.todayOrdersCount !== normalizedRemote.todayOrdersCount ||
@@ -645,6 +717,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             });
 
+            // Remove any user that was deleted from the SQLite backend (unless created/mutated locally in the last 8s)
+            Array.from(prevMap.entries()).forEach(([localUid, localUser]) => {
+              if (!remoteUids.has(localUid)) {
+                const lastMut = pendingUserMutationAt.current[localUid] || 0;
+                if (nowMs - lastMut >= 8000) {
+                  prevMap.delete(localUid);
+                  hasChanges = true;
+                  const activeKey = localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID);
+                  if (
+                    activeKey &&
+                    (activeKey === localUser.id ||
+                      activeKey === localUid ||
+                      activeKey.toLowerCase() === localUser.username.toLowerCase())
+                  ) {
+                    deletedActiveUser = true;
+                  }
+                }
+              }
+            });
+
             if (hasChanges) {
               // Maintain ordering with new registrations at top
               const existingIds = new Set(newUsersToPrepend.map((u) => String(u.uid)));
@@ -657,6 +749,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             return prev;
           });
+
+          if (deletedActiveUser) {
+            setCurrentUserId(null);
+            try {
+              localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+            } catch {}
+          }
         }
 
         if (depositsRes && depositsRes.success && Array.isArray(depositsRes.deposits)) {
@@ -1055,6 +1154,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           todayCompletedCount: effectiveToday,
           workPermission: data.user.workPermission === true,
           cycleApprovedByAdmin: data.user.cycleApprovedByAdmin === true,
+          isDemoAccount: data.user.isDemoAccount === true || data.user.referredBy === 'ADMIN_DEMO',
+          isAgentAccount: data.user.isAgentAccount === true || data.user.referredBy === 'ADMIN_AGENT',
           password,
         };
         setUsers((prev) => {
@@ -1443,20 +1544,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<{ success: boolean; message?: string }> => {
     if (!currentUser) return { success: false, message: 'Please log in first.' };
 
+    // Wait for any in-flight user updates (e.g. just-set withdrawal password or wallet) with bounded timeout
+    const uidKey = String(currentUser.uid);
+    const pendingPromise = pendingUserUpdatePromisesRef.current[uidKey];
+    if (pendingPromise) {
+      try {
+        await Promise.race([
+          pendingPromise,
+          new Promise((resolve) => setTimeout(resolve, 6000)),
+        ]);
+      } catch {}
+    }
+
+    // Refresh authoritative user workPermission & cycle count from SQLite before checking withdrawal rules
+    let effectiveUser = currentUser;
+    try {
+      const syncController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const syncTimer = syncController ? setTimeout(() => syncController.abort(), 8000) : null;
+      const syncResp = await fetch(getApiUrl('/api/users'), {
+        signal: syncController ? syncController.signal : undefined,
+      }).finally(() => {
+        if (syncTimer) clearTimeout(syncTimer);
+      });
+      const syncData = await syncResp.json().catch(() => null);
+      if (syncResp.ok && syncData?.success && Array.isArray(syncData.users)) {
+        const remoteMatch = (syncData.users as User[]).find(
+          (u) => String(u.uid) === String(currentUser.uid)
+        );
+        if (remoteMatch) {
+          const syncedWorkPerm = remoteMatch.workPermission === true;
+          const syncedCycleTasks =
+            typeof remoteMatch.currentCycleTasks === 'number'
+              ? remoteMatch.currentCycleTasks
+              : (currentUser.currentCycleTasks ?? 0);
+
+          // Ensure locally-set or recently-changed withdrawal password / wallet are persisted to SQLite
+          const missingRemoteUpdates: Partial<User> = {};
+          if (
+            currentUser.withdrawalPassword &&
+            String(remoteMatch.withdrawalPassword || '') !== String(currentUser.withdrawalPassword)
+          ) {
+            missingRemoteUpdates.withdrawalPassword = currentUser.withdrawalPassword;
+          }
+          if (
+            currentUser.wallet &&
+            currentUser.wallet.walletAddress &&
+            String(remoteMatch.wallet?.walletAddress || '') !== String(currentUser.wallet.walletAddress)
+          ) {
+            missingRemoteUpdates.wallet = currentUser.wallet;
+          }
+          if (Object.keys(missingRemoteUpdates).length > 0) {
+            await syncUserUpdateToBackend(currentUser.uid, missingRemoteUpdates);
+          }
+
+          effectiveUser = {
+            ...currentUser,
+            withdrawalPassword: currentUser.withdrawalPassword || remoteMatch.withdrawalPassword || null,
+            wallet:
+              currentUser.wallet && currentUser.wallet.walletAddress
+                ? currentUser.wallet
+                : remoteMatch.wallet || null,
+            workPermission: syncedWorkPerm,
+            currentCycleTasks: syncedCycleTasks,
+            cycleApprovedByAdmin: remoteMatch.cycleApprovedByAdmin === true,
+            isVipAccount: remoteMatch.isVipAccount === true,
+            isLockedAccount: remoteMatch.isLockedAccount === true,
+            taxPaid: remoteMatch.taxPaid === true,
+            balance: typeof remoteMatch.balance === 'number' ? remoteMatch.balance : currentUser.balance,
+          };
+          setUsers((prev) =>
+            prev.map((u) =>
+              String(u.uid) === String(currentUser.uid) ? { ...u, ...effectiveUser } : u
+            )
+          );
+        }
+      }
+    } catch {}
+
     // RULE: Account Lock Check
     // Locked accounts can complete tasks normally, but Withdrawal is strictly blocked
     // with a popup instructing user to contact Customer Service for Admin approval.
-    if (currentUser.isLockedAccount) {
+    if (effectiveUser.isLockedAccount) {
       return {
         success: false,
         message: 'ACCOUNT_LOCKED',
       };
     }
 
-    // RULE: Incomplete Cycle Withdrawal Restriction
-    // Check that all 25 tasks in the active work cycle are completed BEFORE checking Mandatory Tax.
-    const currentCycleTasks = currentUser.currentCycleTasks ?? 0;
-    if (currentCycleTasks < 25) {
+    // RULE: Active Task Cycle Withdrawal Restriction
+    // Case A: WORK AUTH Pending (workPermission !== true) -> bypass 25-order check completely.
+    // Case B: WORK AUTH Approved (workPermission === true) -> require 25 completed orders.
+    const currentCycleTasks = effectiveUser.currentCycleTasks ?? 0;
+    const hasWorkPermission = effectiveUser.workPermission === true;
+    if (hasWorkPermission && currentCycleTasks < 25) {
       return {
         success: false,
         message: 'Please complete 25 orders first, then you can withdraw.',
@@ -1465,7 +1645,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // RULE: Mandatory Recurring 25% Tax Check (VIP Accounts or >= 50,000 USDT Balance)
     // Triggered after completing all 25 orders whenever account is VIP or balance >= 50,000 USDT.
-    if ((currentUser.isVipAccount || currentUser.balance >= 50000) && !currentUser.taxPaid) {
+    if ((effectiveUser.isVipAccount || effectiveUser.balance >= 50000) && !effectiveUser.taxPaid) {
       return {
         success: false,
         message: 'TAX_REQUIRED',
@@ -1473,7 +1653,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // Step 2: Wallet check (no wallet bound)
-    const targetAddress = walletAddressInput || currentUser.wallet?.walletAddress;
+    const targetAddress = walletAddressInput || effectiveUser.wallet?.walletAddress;
     if (!targetAddress) {
       return {
         success: false,
@@ -1482,7 +1662,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // Step 3: Password check (no withdrawal password set)
-    if (!currentUser.withdrawalPassword) {
+    if (!effectiveUser.withdrawalPassword) {
       return {
         success: false,
         message: 'NO_WITHDRAWAL_PASSWORD_SET',
@@ -1490,7 +1670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // Security verification: password correctness
-    if (currentUser.withdrawalPassword !== withdrawalPasswordInput) {
+    if (String(effectiveUser.withdrawalPassword) !== String(withdrawalPasswordInput)) {
       return { success: false, message: 'Incorrect withdrawal password.' };
     }
 
@@ -1502,12 +1682,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    // Balance check
-    if (currentUser.balance < amount) {
-      return { success: false, message: 'Insufficient account balance.' };
+    // Balance check (with 0.0001 float epsilon)
+    if (amount - effectiveUser.balance > 0.0001) {
+      return {
+        success: false,
+        message: `Insufficient account balance. Available: ${effectiveUser.balance.toFixed(2)} USDT.`,
+      };
     }
 
     try {
+      const reqController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const reqTimer = reqController ? setTimeout(() => reqController.abort(), 12000) : null;
       const response = await fetch(getApiUrl('/api/withdrawals/request'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1518,6 +1703,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           withdrawalPassword: withdrawalPasswordInput,
           walletAddress: targetAddress,
         }),
+        signal: reqController ? reqController.signal : undefined,
+      }).finally(() => {
+        if (reqTimer) clearTimeout(reqTimer);
       });
       const data = await response.json().catch(() => null);
 
@@ -1525,7 +1713,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (data?.code === 'CYCLE_INCOMPLETE') {
           return {
             success: false,
-            message: 'Please complete 25 orders first, then you can withdraw.',
+            message: data?.message || 'Please complete 25 orders first, then you can withdraw.',
           };
         }
         if (data?.code === 'TAX_REQUIRED') {
@@ -1534,9 +1722,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (data?.code === 'ACCOUNT_LOCKED') {
           return { success: false, message: 'ACCOUNT_LOCKED' };
         }
+        if (data?.code === 'NO_WITHDRAWAL_PASSWORD_SET') {
+          return { success: false, message: data?.message || 'Please set a withdrawal security password first.' };
+        }
+        if (data?.code === 'NO_WALLET_SET') {
+          return { success: false, message: data?.message || 'Please bind a TRC-20 wallet address first.' };
+        }
         return {
           success: false,
-          message: data?.message || 'Failed to submit withdrawal request. Please try again.',
+          message: data?.message || `Failed to submit withdrawal request (HTTP ${response.status}). Please try again.`,
         };
       }
 
@@ -3746,6 +3940,184 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
+  const createAgentAccount = async (data: {
+    username: string;
+    password?: string;
+    inviteCode?: string;
+    initialBalance?: number;
+    workPermission?: boolean;
+  }): Promise<{ success: boolean; message?: string; user?: User }> => {
+    if (!hasPermission('can_manage_users')) {
+      return { success: false, message: 'Permission denied: Cannot create agent accounts.' };
+    }
+    const cleanUser = data.username.trim();
+    if (!cleanUser) {
+      return { success: false, message: 'Please enter an agent username.' };
+    }
+
+    try {
+      const resp = await fetch(getApiUrl('/api/users/agent'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: cleanUser,
+          password: data.password?.trim() || '123456',
+          inviteCode: data.inviteCode?.trim() || '',
+          initialBalance: typeof data.initialBalance === 'number' && !isNaN(data.initialBalance) ? data.initialBalance : 0,
+          workPermission: Boolean(data.workPermission),
+        }),
+      });
+      const result = await resp.json().catch(() => null);
+      if (!resp.ok || !result?.success || !result?.user) {
+        return {
+          success: false,
+          message: result?.message || 'Failed to create agent account.',
+        };
+      }
+
+      const createdAgent: User = {
+        ...result.user,
+        id: result.user.id || `user_${result.user.uid}`,
+        isAgentAccount: true,
+        isDemoAccount: false,
+        wallet: result.user.wallet || null,
+      };
+      pendingUserMutationAt.current[String(createdAgent.uid)] = Date.now();
+      setUsers((prev) => [
+        createdAgent,
+        ...prev.filter((u) => String(u.uid) !== String(createdAgent.uid)),
+      ]);
+
+      logAuditAction(
+        'CREATE_AGENT_ACCOUNT',
+        `Created Agent Account: ${createdAgent.username} (UID: ${createdAgent.uid}, Invite Code: ${createdAgent.inviteCode})`,
+        createdAgent.uid
+      );
+
+      return {
+        success: true,
+        message: result.message || `Agent account "${createdAgent.username}" created!`,
+        user: createdAgent,
+      };
+    } catch {
+      return { success: false, message: 'Network error creating agent account.' };
+    }
+  };
+
+  const fetchAgentDetails = async (
+    agentUid: string
+  ): Promise<{ success: boolean; details?: AgentReferralDetails; message?: string }> => {
+    try {
+      const resp = await fetch(getApiUrl(`/api/agents/${encodeURIComponent(String(agentUid))}/details`));
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.success) {
+        return { success: false, message: data?.message || 'Failed to load agent referral details.' };
+      }
+      return {
+        success: true,
+        details: {
+          agent: data.agent,
+          summary: data.summary,
+          customers: Array.isArray(data.customers) ? data.customers : [],
+        },
+      };
+    } catch {
+      return { success: false, message: 'Network error fetching agent referral details.' };
+    }
+  };
+
+  const fetchCustomerNotices = async (opts?: {
+    userUid?: string;
+    unreadOnly?: boolean;
+  }): Promise<CustomerNotice[]> => {
+    try {
+      const params = new URLSearchParams();
+      if (opts?.userUid) params.set('userUid', String(opts.userUid));
+      if (opts?.unreadOnly) params.set('unreadOnly', '1');
+      const qs = params.toString();
+      const resp = await fetch(getApiUrl(`/api/customer-notices${qs ? `?${qs}` : ''}`));
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.success && Array.isArray(data.notices)) {
+        return data.notices;
+      }
+    } catch {}
+    return [];
+  };
+
+  const sendCustomerNotice = async (data: {
+    targetUserUids: string[];
+    title: string;
+    message: string;
+    eventType?: CustomerNoticeEventType;
+  }): Promise<{ success: boolean; message?: string; count?: number; notices?: CustomerNotice[] }> => {
+    if (!hasPermission('can_manage_users')) {
+      return { success: false, message: 'Permission denied: Cannot send customer messages.' };
+    }
+    try {
+      const resp = await fetch(getApiUrl('/api/customer-notices/send'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...data,
+          senderAdmin: currentAdmin.username || 'Admin',
+        }),
+      });
+      const result = await resp.json().catch(() => null);
+      if (!resp.ok || !result?.success) {
+        return { success: false, message: result?.message || 'Failed to send notice.' };
+      }
+      logAuditAction(
+        'SEND_CUSTOMER_NOTICE',
+        `Sent "${data.title}" (${data.eventType || 'message'}) to ${result.count} customer(s): ${data.targetUserUids.join(', ')}`,
+        data.targetUserUids.length === 1 ? data.targetUserUids[0] : undefined
+      );
+      return {
+        success: true,
+        message: result.message || `Sent to ${result.count} customer(s).`,
+        count: result.count,
+        notices: result.notices,
+      };
+    } catch {
+      return { success: false, message: 'Network error sending customer message.' };
+    }
+  };
+
+  const acknowledgeCustomerNotices = async (
+    userUid: string,
+    noticeIds?: string[]
+  ): Promise<{ success: boolean }> => {
+    try {
+      const resp = await fetch(getApiUrl('/api/customer-notices/acknowledge'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userUid, noticeIds }),
+      });
+      return { success: resp.ok };
+    } catch {
+      return { success: false };
+    }
+  };
+
+  const deleteCustomerNotice = async (
+    id: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    if (!hasPermission('can_manage_users')) {
+      return { success: false, message: 'Permission denied.' };
+    }
+    try {
+      const resp = await fetch(getApiUrl(`/api/customer-notices/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+      });
+      const data = await resp.json().catch(() => null);
+      return {
+        success: Boolean(resp.ok && data?.success),
+        message: data?.message || (resp.ok ? 'Event deleted.' : 'Failed to delete event.'),
+      };
+    } catch {
+      return { success: false, message: 'Network error deleting event.' };
+    }
+  };
+
   const toggleUserWorkPermission = (userId: string) => {
     if (!hasPermission('can_manage_users')) {
       return { success: false, message: 'Permission denied: Cannot manage user work permissions.' };
@@ -4028,6 +4400,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
+  const deleteUserAccount = async (
+    userId: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    if (!hasPermission('can_manage_users')) {
+      return { success: false, message: 'Permission denied: Your role cannot delete user accounts.' };
+    }
+
+    const target = users.find((u) => u.id === userId || String(u.uid) === String(userId));
+    if (!target) {
+      return { success: false, message: 'User account not found.' };
+    }
+
+    const targetUid = String(target.uid);
+    pendingUserMutationAt.current[targetUid] = Date.now();
+
+    try {
+      const resp = await fetch(getApiUrl('/api/users/delete'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uid: targetUid,
+          id: target.id,
+          username: target.username,
+        }),
+      });
+      const data = await resp.json().catch(() => null);
+
+      if (!resp.ok || !data?.success) {
+        return {
+          success: false,
+          message: data?.message || 'Failed to permanently delete user from server.',
+        };
+      }
+
+      try {
+        const deletedRaw = localStorage.getItem('tradeweb_deleted_user_uids');
+        const parsedDel = deletedRaw ? JSON.parse(deletedRaw) : [];
+        const deletedList = Array.isArray(parsedDel) ? parsedDel.map((v) => String(v)) : [];
+        if (!deletedList.includes(targetUid)) {
+          deletedList.push(targetUid);
+          localStorage.setItem('tradeweb_deleted_user_uids', JSON.stringify(deletedList));
+        }
+      } catch {}
+
+      const matchesDeletedUser = (uid?: string, id?: string) =>
+        (uid && String(uid) === targetUid) || (id && id === target.id);
+
+      setUsers((prev) => {
+        const next = prev.filter((u) => u.id !== target.id && String(u.uid) !== targetUid);
+        try {
+          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      setDeposits((prev) => {
+        const next = prev.filter((d) => !matchesDeletedUser(d.userUid, d.userId));
+        try {
+          localStorage.setItem(STORAGE_KEYS.DEPOSITS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      setWithdrawals((prev) => {
+        const next = prev.filter((w) => !matchesDeletedUser(w.userUid, w.userId));
+        try {
+          localStorage.setItem(STORAGE_KEYS.WITHDRAWALS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      setOrders((prev) => {
+        const next = prev.filter((o) => !matchesDeletedUser(o.userUid, o.userId));
+        try {
+          localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      if (
+        currentUserId &&
+        (currentUserId === target.id ||
+          String(currentUserId) === targetUid ||
+          currentUserId.toLowerCase() === target.username.toLowerCase())
+      ) {
+        setCurrentUserId(null);
+        try {
+          localStorage.removeItem(STORAGE_KEYS.CURRENT_USER_ID);
+        } catch {}
+      }
+
+      try {
+        window.dispatchEvent(new CustomEvent('tradeweb_users_updated'));
+        window.dispatchEvent(new CustomEvent('tradeweb_deposits_updated'));
+        window.dispatchEvent(new CustomEvent('tradeweb_withdrawals_updated'));
+      } catch {}
+
+      logAuditAction(
+        'DELETE_USER',
+        `Permanently deleted user ${target.username} (UID: ${targetUid}, Balance: ${target.balance.toFixed(2)} USDT) from database.`,
+        targetUid
+      );
+
+      return {
+        success: true,
+        message: data.message || `User "${target.username}" (UID: ${targetUid}) permanently deleted.`,
+      };
+    } catch {
+      return {
+        success: false,
+        message: 'Network error while deleting user account. Please try again.',
+      };
+    }
+  };
+
   const resetAllData = () => {
     setUsers(INITIAL_USERS);
     setAdmins(INITIAL_ADMINS);
@@ -4045,20 +4532,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addCompletedTasks = (count: number, userId?: string) => {
     const targetId = userId || currentUser?.id;
     if (!targetId) return;
+    const target = users.find((u) => u.id === targetId || String(u.uid) === String(targetId));
+    if (!target) return;
+
+    const nextCycleTasks = Math.min(25, (target.currentCycleTasks || 0) + count);
+    const nextCompletedCount = Math.max(0, (target.completedTasksCount || 0) + count);
+    const isFinished = nextCycleTasks >= 25;
+    const taskUpdates: Partial<User> = {
+      completedTasksCount: nextCompletedCount,
+      currentCycleTasks: nextCycleTasks,
+      todayOrdersCount: Math.max(target.todayOrdersCount || 0, nextCycleTasks),
+      todayCompletedCount: Math.max(target.todayCompletedCount || 0, nextCycleTasks),
+      cycleApprovedByAdmin: isFinished ? false : target.cycleApprovedByAdmin,
+      workPermission: isFinished ? false : target.workPermission,
+    };
+
+    syncUserUpdateToBackend(target.uid, taskUpdates);
     setUsers((prev) =>
-      prev.map((u) => {
-        if (u.id === targetId) {
-          const nextCycleTasks = Math.min(25, (u.currentCycleTasks || 0) + count);
-          const nextCompletedCount = Math.max(0, (u.completedTasksCount || 0) + count);
-          return {
-            ...u,
-            completedTasksCount: nextCompletedCount,
-            currentCycleTasks: nextCycleTasks,
-            cycleApprovedByAdmin: nextCycleTasks >= 25 ? false : u.cycleApprovedByAdmin,
-          };
-        }
-        return u;
-      })
+      prev.map((u) =>
+        u.id === target.id || String(u.uid) === String(target.uid)
+          ? {
+              ...u,
+              ...taskUpdates,
+            }
+          : u
+      )
     );
   };
 
@@ -4124,10 +4622,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateSubAdminPassword,
         updateSuperAdminSecurity,
         createDemoAccount,
+        createAgentAccount,
+        fetchAgentDetails,
+        fetchCustomerNotices,
+        sendCustomerNotice,
+        acknowledgeCustomerNotices,
+        deleteCustomerNotice,
         toggleUserWorkPermission,
         resetUserWallet,
         adminUpdateUserWallet,
         recoverUserStateAndOrder,
+        deleteUserAccount,
         updateSystemConfig,
         resetAllData,
       }}

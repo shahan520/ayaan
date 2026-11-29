@@ -27,6 +27,8 @@ import {
   findMemberByInviteOrIdentity,
   saveUser,
   updateUserFields,
+  getDeletedUserUids,
+  deleteUserCompletely,
   getAllDeposits,
   getDepositById,
   upsertDeposit,
@@ -51,6 +53,10 @@ import {
   getAllMonitoringRecords,
   getMonitoringRecordByUid,
   upsertMonitoringRow,
+  insertCustomerNotice,
+  getCustomerNotices,
+  markCustomerNoticesRead,
+  deleteCustomerNotice,
   runTransaction,
   closeDatabase,
 } from './db/sqlite.js';
@@ -74,7 +80,7 @@ const app = express();
 app.set('trust proxy', true);
 
 const cliPort = Number(parseCliFlag('--port'));
-const PORT = Number(process.env.PORT || (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : 5000));
+const PORT = Number((Number.isFinite(cliPort) && cliPort > 0 ? cliPort : 0) || process.env.PORT || 5000);
 const HOST = String(process.env.HOST || parseCliFlag('--host') || '0.0.0.0');
 
 // Explicit CORS Middleware with Origin Reflection, Full Headers & 204 Preflight Handling
@@ -309,9 +315,9 @@ const SEEDED_WITHDRAWALS = [
     userUid: '925886',
     username: 'Hanif8989',
     amount: 80.0,
-    feePercent: 15,
-    feeAmount: 12.0,
-    netAmount: 68.0,
+    feePercent: 5,
+    feeAmount: 4.0,
+    netAmount: 76.0,
     currency: 'USDT',
     protocol: 'TRC-20',
     walletAddress: 'TYDzsYUEpvnYmQk4zGP9sWWcTEd36mDksB',
@@ -326,9 +332,9 @@ const SEEDED_WITHDRAWALS = [
     userUid: '637184',
     username: 'Marcus_T',
     amount: 30.0,
-    feePercent: 15,
-    feeAmount: 4.5,
-    netAmount: 25.5,
+    feePercent: 5,
+    feeAmount: 1.5,
+    netAmount: 28.5,
     currency: 'USDT',
     protocol: 'TRC-20',
     walletAddress: 'TPL6q7A2Z9vT3f84xM7Q6e8a1B5c3E7g9J',
@@ -343,9 +349,9 @@ const SEEDED_WITHDRAWALS = [
     userUid: '418290',
     username: 'Elena_Crypto',
     amount: 150.0,
-    feePercent: 15,
-    feeAmount: 22.5,
-    netAmount: 127.5,
+    feePercent: 5,
+    feeAmount: 7.5,
+    netAmount: 142.5,
     currency: 'USDT',
     protocol: 'TRC-20',
     walletAddress: 'TYDzsYUEpvnYmQk4zGP9sWWcTEd36mDksB',
@@ -360,9 +366,9 @@ const SEEDED_WITHDRAWALS = [
     userUid: '529104',
     username: 'Lucas_Defi',
     amount: 60.0,
-    feePercent: 15,
-    feeAmount: 9.0,
-    netAmount: 51.0,
+    feePercent: 5,
+    feeAmount: 3.0,
+    netAmount: 57.0,
     currency: 'USDT',
     protocol: 'TRC-20',
     walletAddress: 'TCZ7L5u4m18eWqB9o098yTxLq1058nKp99',
@@ -377,9 +383,9 @@ const SEEDED_WITHDRAWALS = [
     userUid: '849201',
     username: 'David_Pro',
     amount: 40.0,
-    feePercent: 15,
-    feeAmount: 6.0,
-    netAmount: 34.0,
+    feePercent: 5,
+    feeAmount: 2.0,
+    netAmount: 38.0,
     currency: 'USDT',
     protocol: 'TRC-20',
     walletAddress: 'TQ18mn9kLaZ758410294871029384756',
@@ -666,6 +672,7 @@ app.post('/api/auth/register', (req, res) => {
       customCombos: [],
       workPermission: false,
       isDemoAccount: false,
+      isAgentAccount: false,
     };
 
     const persisted = saveUser(newCreatedUser);
@@ -756,6 +763,8 @@ app.get('/api/users', (req, res) => {
         customCombos: Array.isArray(u.customCombos) ? u.customCombos : [],
         workPermission: u.workPermission === true,
         cycleApprovedByAdmin: u.cycleApprovedByAdmin === true,
+        isDemoAccount: u.isDemoAccount === true,
+        isAgentAccount: u.isAgentAccount === true,
       };
     });
 
@@ -773,9 +782,10 @@ app.get('/api/users', (req, res) => {
 app.post('/api/users/sync', (req, res) => {
   try {
     const { users: clientUsers, user: clientUser } = req.body;
+    const deletedUids = getDeletedUserUids();
 
     runTransaction(() => {
-      if (clientUser && clientUser.uid) {
+      if (clientUser && clientUser.uid && !deletedUids.has(String(clientUser.uid))) {
         const existing = findUserByIdentifier({ uid: clientUser.uid });
         saveUser(existing ? { ...existing, ...clientUser } : clientUser);
       }
@@ -783,6 +793,7 @@ app.post('/api/users/sync', (req, res) => {
       if (Array.isArray(clientUsers)) {
         clientUsers.forEach((cu) => {
           if (!cu || !cu.uid || !cu.username) return;
+          if (deletedUids.has(String(cu.uid))) return;
           const existing = findUserByIdentifier({ uid: cu.uid });
           saveUser(existing ? { ...existing, ...cu } : cu);
         });
@@ -826,6 +837,436 @@ app.post('/api/users/update', (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Failed to update user' });
+  }
+});
+
+/**
+ * Permanently delete a user account and related records from SQLite
+ */
+const handleDeleteUserRequest = (req, res) => {
+  try {
+    const paramId = req.params?.identifier ? String(req.params.identifier).trim() : '';
+    const { uid, id, username } = req.body || {};
+    const lookupUid = String(uid || paramId || '').trim();
+    const lookupId = String(id || paramId || '').trim();
+    const lookupUsername = String(username || '').trim();
+
+    if (!lookupUid && !lookupId && !lookupUsername) {
+      return res.status(400).json({ success: false, message: 'User identifier (uid, id, or username) is required.' });
+    }
+
+    const result = deleteUserCompletely({
+      uid: lookupUid || undefined,
+      id: lookupId || undefined,
+      username: lookupUsername || undefined,
+    });
+
+    if (!result.deleted || !result.user) {
+      return res.status(404).json({ success: false, message: 'User account not found.' });
+    }
+
+    const deletedUid = String(result.user.uid);
+    if (monitorUserSockets.has(deletedUid)) {
+      const sockets = monitorUserSockets.get(deletedUid);
+      sockets.forEach((ws) => {
+        try {
+          ws.close();
+        } catch {}
+      });
+      monitorUserSockets.delete(deletedUid);
+    }
+
+    return res.json({
+      success: true,
+      message: `User "${result.user.username}" (UID: ${result.user.uid}) permanently deleted.`,
+      deletedUser: {
+        id: result.user.id || ('user_' + result.user.uid),
+        uid: String(result.user.uid),
+        username: result.user.username,
+      },
+    });
+  } catch (err) {
+    console.error('Delete user error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to delete user: ' + err.message });
+  }
+};
+
+app.post('/api/users/delete', handleDeleteUserRequest);
+app.delete('/api/users/:identifier', handleDeleteUserRequest);
+
+/**
+ * POST /api/users/agent
+ * Create an Agent account persisted in SQLite with its own invite code
+ */
+app.post('/api/users/agent', (req, res) => {
+  try {
+    const {
+      username,
+      password = '123456',
+      inviteCode: requestedInviteCode,
+      initialBalance = 0,
+      workPermission = false,
+    } = req.body || {};
+
+    const cleanUser = String(username || '').trim();
+    if (!cleanUser) {
+      return res.status(400).json({ success: false, message: 'Agent username is required.' });
+    }
+    if (cleanUser.length < 3 || cleanUser.length > 48) {
+      return res.status(400).json({ success: false, message: 'Agent username must be 3 to 48 characters.' });
+    }
+
+    const cleanPass = String(password || '123456').trim();
+    if (cleanPass.length < 4) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 4 characters.' });
+    }
+
+    const existingUser = findUserByIdentifier({ username: cleanUser });
+    if (existingUser) {
+      return res.status(400).json({ success: false, message: 'This username is already taken.' });
+    }
+
+    const allUsers = getAllUsers();
+    const existingUids = new Set(allUsers.map((u) => String(u.uid)));
+    const existingInviteCodes = new Set(
+      allUsers.map((u) => String(u.inviteCode || u.uid).trim().toUpperCase())
+    );
+
+    let uidCandidate = Math.floor(100000 + Math.random() * 900000).toString();
+    while (existingUids.has(uidCandidate)) {
+      uidCandidate = Math.floor(100000 + Math.random() * 900000).toString();
+    }
+
+    let finalInviteCode = String(requestedInviteCode || '').trim().toUpperCase();
+    if (finalInviteCode) {
+      if (!/^[A-Z0-9_-]{4,24}$/.test(finalInviteCode)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invite code must be 4 to 24 alphanumeric characters (letters, numbers, _ or -).',
+        });
+      }
+      if (existingInviteCodes.has(finalInviteCode)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invite code "${finalInviteCode}" is already in use. Please pick another.`,
+        });
+      }
+    } else {
+      finalInviteCode = `AG${uidCandidate}`;
+      while (existingInviteCodes.has(finalInviteCode)) {
+        finalInviteCode = `AG${Math.floor(100000 + Math.random() * 900000)}`;
+      }
+    }
+
+    const balNum = Number(initialBalance);
+    const cleanBalance = Number.isFinite(balNum) && balNum >= 0 ? Number(balNum.toFixed(4)) : 0;
+    let vip = 0;
+    if (cleanBalance >= 899) vip = 3;
+    else if (cleanBalance >= 499) vip = 2;
+    else if (cleanBalance >= 20) vip = 1;
+
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const agentUser = {
+      id: 'user_agent_' + Date.now(),
+      uid: uidCandidate,
+      username: cleanUser,
+      password: cleanPass,
+      withdrawalPassword: null,
+      inviteCode: finalInviteCode,
+      referredBy: 'ADMIN_AGENT',
+      balance: cleanBalance,
+      frozenBalance: 0,
+      totalDeposit: cleanBalance,
+      totalWithdrawal: 0,
+      vipLevel: vip,
+      status: 'active',
+      avatarUrl: '/assets/aistudio/a3.f53cf407_cf3e68d0.png',
+      wallet: null,
+      createdAt: nowStr,
+      todayOrdersCount: 0,
+      todayCompletedCount: 0,
+      todayCommission: 0,
+      yesterdayCommission: 0,
+      lastActiveDate: new Date().toISOString().substring(0, 10),
+      completedTasksCount: 0,
+      currentCycleTasks: 0,
+      cycleNumber: 1,
+      cycleApprovedByAdmin: Boolean(workPermission),
+      comboOrderStep: 14,
+      isVipAccount: false,
+      isLockedAccount: false,
+      customCombos: [],
+      workPermission: Boolean(workPermission),
+      isDemoAccount: false,
+      isAgentAccount: true,
+    };
+
+    const persisted = saveUser(agentUser);
+    return res.status(201).json({
+      success: true,
+      message: `Agent account "${cleanUser}" created with invite code ${finalInviteCode}!`,
+      user: persisted ? { ...persisted, wallet: normalizeWallet(persisted.wallet) } : persisted,
+    });
+  } catch (error) {
+    console.error('Create agent account error:', error);
+    return res.status(500).json({ success: false, message: 'Server error creating agent account.' });
+  }
+});
+
+/**
+ * GET /api/agents/:uid/details
+ * Returns an Agent account plus all customer accounts registered with its invite code & deposit details
+ */
+app.get('/api/agents/:uid/details', (req, res) => {
+  try {
+    const cleanUid = String(req.params?.uid || '').trim();
+    if (!cleanUid) {
+      return res.status(400).json({ success: false, message: 'Agent UID is required.' });
+    }
+
+    const agent = findUserByIdentifier({ uid: cleanUid, id: cleanUid });
+    if (!agent) {
+      return res.status(404).json({ success: false, message: 'Agent account not found.' });
+    }
+
+    const matchKeys = new Set(
+      [agent.inviteCode, agent.uid, agent.username]
+        .filter(Boolean)
+        .map((v) => String(v).trim().toUpperCase())
+    );
+
+    const allUsers = getAllUsers();
+    const allDeposits = getAllDeposits();
+
+    const referredCustomers = allUsers.filter((u) => {
+      if (String(u.uid) === String(agent.uid)) return false;
+      const ref = String(u.referredBy || '').trim().toUpperCase();
+      return Boolean(ref && matchKeys.has(ref));
+    });
+
+    const customers = referredCustomers
+      .map((cust) => {
+        const custUid = String(cust.uid);
+        const custId = String(cust.id || '');
+        const custNameLower = String(cust.username || '').trim().toLowerCase();
+
+        const custDeposits = allDeposits.filter((d) => {
+          const dUid = String(d.userUid || '');
+          const dId = String(d.userId || '');
+          const dName = String(d.username || '').trim().toLowerCase();
+          return (
+            (dUid && dUid === custUid) ||
+            (dId && (dId === custId || dId === custUid)) ||
+            (custNameLower && dName === custNameLower)
+          );
+        });
+
+        const approvedDeposits = custDeposits.filter((d) => d.status === 'approved');
+        const pendingDeposits = custDeposits.filter((d) => d.status === 'pending');
+
+        const approvedDepositTotal = Number(
+          approvedDeposits.reduce((sum, d) => sum + Number(d.amount || 0), 0).toFixed(4)
+        );
+        const pendingDepositTotal = Number(
+          pendingDeposits.reduce((sum, d) => sum + Number(d.amount || 0), 0).toFixed(4)
+        );
+        const effectiveTotalDeposit = Number(
+          Math.max(Number(cust.totalDeposit || 0), approvedDepositTotal).toFixed(4)
+        );
+
+        return {
+          id: cust.id || `user_${cust.uid}`,
+          uid: custUid,
+          username: cust.username,
+          status: cust.status || 'active',
+          balance: Number(cust.balance || 0),
+          frozenBalance: Number(cust.frozenBalance || 0),
+          totalDeposit: effectiveTotalDeposit,
+          approvedDepositTotal,
+          approvedDepositCount: approvedDeposits.length,
+          pendingDepositTotal,
+          pendingDepositCount: pendingDeposits.length,
+          totalWithdrawal: Number(cust.totalWithdrawal || 0),
+          vipLevel: Number(cust.vipLevel || 0),
+          isVipAccount: cust.isVipAccount === true,
+          workPermission: cust.workPermission === true,
+          currentCycleTasks: Number(cust.currentCycleTasks || 0),
+          cycleNumber: Number(cust.cycleNumber || 1),
+          walletAddress: normalizeWallet(cust.wallet)?.walletAddress || null,
+          createdAt: cust.createdAt || '',
+          deposits: custDeposits,
+        };
+      })
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+    const summary = {
+      totalReferredAccounts: customers.length,
+      activeAccounts: customers.filter((c) => c.status === 'active').length,
+      frozenAccounts: customers.filter((c) => c.status !== 'active').length,
+      totalDepositedAcrossAll: Number(
+        customers.reduce((sum, c) => sum + Number(c.totalDeposit || 0), 0).toFixed(4)
+      ),
+      totalApprovedDeposits: Number(
+        customers.reduce((sum, c) => sum + Number(c.approvedDepositTotal || 0), 0).toFixed(4)
+      ),
+      totalCurrentBalance: Number(
+        customers.reduce((sum, c) => sum + Number(c.balance || 0), 0).toFixed(4)
+      ),
+      totalWithdrawals: Number(
+        customers.reduce((sum, c) => sum + Number(c.totalWithdrawal || 0), 0).toFixed(4)
+      ),
+    };
+
+    return res.json({
+      success: true,
+      agent: { ...agent, wallet: normalizeWallet(agent.wallet) },
+      summary,
+      customers,
+    });
+  } catch (err) {
+    console.error('Agent details error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to load agent referral details.' });
+  }
+});
+
+/**
+ * GET /api/customer-notices
+ * Fetch admin-to-customer messages & events (optionally filtered by userUid and unreadOnly=1)
+ */
+app.get('/api/customer-notices', (req, res) => {
+  try {
+    const userUid = req.query?.userUid ? String(req.query.userUid).trim() : '';
+    const unreadOnly = req.query?.unreadOnly === '1' || req.query?.unreadOnly === 'true';
+    const notices = getCustomerNotices({
+      userUid: userUid || undefined,
+      unreadOnly,
+    });
+    return res.json({ success: true, notices });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to load customer notices.' });
+  }
+});
+
+/**
+ * POST /api/customer-notices/send
+ * Send an Admin message / event / inactivity reminder pop-up to selected individual customers
+ */
+app.post('/api/customer-notices/send', (req, res) => {
+  try {
+    const {
+      targetUserUids,
+      title,
+      message,
+      eventType = 'message',
+      senderAdmin = 'Admin',
+    } = req.body || {};
+
+    if (!Array.isArray(targetUserUids) || targetUserUids.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select at least one individual customer account.',
+      });
+    }
+
+    const cleanTitle = String(title || '').trim();
+    const cleanMessage = String(message || '').trim();
+    if (!cleanTitle || cleanTitle.length > 160) {
+      return res.status(400).json({
+        success: false,
+        message: 'Title is required and must be 160 characters or fewer.',
+      });
+    }
+    if (!cleanMessage || cleanMessage.length > 2000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Message content is required and must be 2000 characters or fewer.',
+      });
+    }
+
+    const allowedTypes = new Set(['message', 'event', 'inactivity_reminder', 'notice']);
+    const cleanType = allowedTypes.has(String(eventType)) ? String(eventType) : 'message';
+    const cleanSender = String(senderAdmin || 'Admin').trim().slice(0, 64) || 'Admin';
+
+    const uniqueUids = Array.from(
+      new Set(targetUserUids.map((u) => String(u || '').trim()).filter(Boolean))
+    );
+    if (uniqueUids.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid customer UIDs provided.' });
+    }
+
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const created = runTransaction(() => {
+      const results = [];
+      for (const uid of uniqueUids) {
+        const target = findUserByIdentifier({ uid, id: uid });
+        if (!target) continue;
+        const inserted = insertCustomerNotice({
+          id: `ntc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${target.uid}`,
+          targetUserUid: String(target.uid),
+          targetUsername: target.username,
+          senderAdmin: cleanSender,
+          title: cleanTitle,
+          message: cleanMessage,
+          eventType: cleanType,
+          isRead: false,
+          createdAt: nowStr,
+        });
+        if (inserted) results.push(inserted);
+      }
+      return results;
+    });
+
+    if (created.length === 0) {
+      return res.status(404).json({ success: false, message: 'No matching customer accounts found.' });
+    }
+
+    return res.status(201).json({
+      success: true,
+      count: created.length,
+      notices: created,
+      message: `Sent "${cleanTitle}" to ${created.length} customer account(s). It will appear as a pop-up when they open their account.`,
+    });
+  } catch (err) {
+    console.error('Send customer notice error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to send customer notice.' });
+  }
+});
+
+/**
+ * POST /api/customer-notices/acknowledge
+ * Marks customer notice(s) as read/acknowledged in SQLite when user closes the pop-up
+ */
+app.post('/api/customer-notices/acknowledge', (req, res) => {
+  try {
+    const { userUid, noticeIds } = req.body || {};
+    const cleanUid = String(userUid || '').trim();
+    if (!cleanUid) {
+      return res.status(400).json({ success: false, message: 'userUid is required.' });
+    }
+    const updatedCount = markCustomerNoticesRead({ userUid: cleanUid, noticeIds });
+    return res.json({ success: true, updatedCount });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to acknowledge notice.' });
+  }
+});
+
+/**
+ * DELETE /api/customer-notices/:id
+ * Remove a customer notice from the events list
+ */
+app.delete('/api/customer-notices/:id', (req, res) => {
+  try {
+    const id = String(req.params?.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Notice ID is required.' });
+    }
+    const deleted = deleteCustomerNotice(id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Notice not found.' });
+    }
+    return res.json({ success: true, message: 'Event/message deleted.' });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to delete notice.' });
   }
 });
 
@@ -1730,10 +2171,18 @@ app.post('/api/withdrawals/request', (req, res) => {
     }
 
     if (!user.withdrawalPassword) {
-      return res.status(400).json({ success: false, message: 'Please set a withdrawal security password first.' });
+      return res.status(400).json({
+        success: false,
+        code: 'NO_WITHDRAWAL_PASSWORD_SET',
+        message: 'Please set a withdrawal security password first.',
+      });
     }
-    if (user.withdrawalPassword !== withdrawalPassword) {
-      return res.status(401).json({ success: false, message: 'Incorrect withdrawal security password.' });
+    if (String(user.withdrawalPassword) !== String(withdrawalPassword ?? '')) {
+      return res.status(401).json({
+        success: false,
+        code: 'INVALID_WITHDRAWAL_PASSWORD',
+        message: 'Incorrect withdrawal security password.',
+      });
     }
 
     const boundWalletAddress =
@@ -1741,7 +2190,11 @@ app.post('/api/withdrawals/request', (req, res) => {
       (typeof requestedWalletAddress === 'string' && requestedWalletAddress.trim()) ||
       '';
     if (!boundWalletAddress) {
-      return res.status(400).json({ success: false, message: 'Please bind a TRC-20 wallet address first.' });
+      return res.status(400).json({
+        success: false,
+        code: 'NO_WALLET_SET',
+        message: 'Please bind a TRC-20 wallet address first.',
+      });
     }
 
     if (user.isLockedAccount) {
@@ -1754,14 +2207,25 @@ app.post('/api/withdrawals/request', (req, res) => {
 
     const withdrawAmt = parseFloat(amount);
     if (isNaN(withdrawAmt) || withdrawAmt <= 0) {
-      return res.status(400).json({ success: false, message: 'Invalid withdrawal amount.' });
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_AMOUNT',
+        message: 'Invalid withdrawal amount.',
+      });
     }
-    if (withdrawAmt > user.balance) {
-      return res.status(400).json({ success: false, message: 'Insufficient balance for this withdrawal.' });
+    const currentUserBalance = Number(user.balance || 0);
+    if (withdrawAmt - currentUserBalance > 0.0001) {
+      return res.status(400).json({
+        success: false,
+        code: 'INSUFFICIENT_BALANCE',
+        message: `Insufficient balance for this withdrawal. Available: ${currentUserBalance.toFixed(2)} USDT.`,
+      });
     }
+    const effectiveWithdrawAmt = Math.min(withdrawAmt, currentUserBalance);
 
     const userCycleTasks = Number(user.currentCycleTasks || 0);
-    if (userCycleTasks < 25) {
+    const hasWorkPermission = user.workPermission === true;
+    if (hasWorkPermission && userCycleTasks < 25) {
       return res.status(400).json({
         success: false,
         code: 'CYCLE_INCOMPLETE',
@@ -1769,7 +2233,7 @@ app.post('/api/withdrawals/request', (req, res) => {
       });
     }
 
-    const isMandatoryTaxAccount = user.isVipAccount === true || user.balance >= 50000;
+    const isMandatoryTaxAccount = user.isVipAccount === true || currentUserBalance >= 50000;
     if (isMandatoryTaxAccount && !user.taxPaid) {
       return res.status(403).json({
         success: false,
@@ -1781,13 +2245,13 @@ app.post('/api/withdrawals/request', (req, res) => {
     }
 
     const feePercent = 5;
-    const feeAmount = +(withdrawAmt * 0.05).toFixed(4);
-    const netAmount = +(withdrawAmt - feeAmount).toFixed(4);
+    const feeAmount = +(effectiveWithdrawAmt * 0.05).toFixed(4);
+    const netAmount = +(effectiveWithdrawAmt - feeAmount).toFixed(4);
     const taxPercent = isMandatoryTaxAccount ? 25 : 0;
-    const taxAmount = isMandatoryTaxAccount ? +(withdrawAmt * 0.25).toFixed(4) : 0;
+    const taxAmount = isMandatoryTaxAccount ? +(effectiveWithdrawAmt * 0.25).toFixed(4) : 0;
 
-    const balanceBefore = user.balance;
-    const balanceAfter = +(user.balance - withdrawAmt).toFixed(4);
+    const balanceBefore = currentUserBalance;
+    const balanceAfter = Math.max(0, +(currentUserBalance - effectiveWithdrawAmt).toFixed(4));
     const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
     const outcome = runTransaction(() => {
@@ -1800,7 +2264,7 @@ app.post('/api/withdrawals/request', (req, res) => {
         userId: user.id || ('user_' + user.uid),
         userUid: String(user.uid),
         username: user.username,
-        amount: withdrawAmt,
+        amount: effectiveWithdrawAmt,
         userBalanceAtRequest: balanceBefore,
         isHighBalanceTaxApplied: isMandatoryTaxAccount,
         taxPercent,
@@ -1819,7 +2283,7 @@ app.post('/api/withdrawals/request', (req, res) => {
 
     return res.json({
       success: true,
-      message: `Withdrawal request for ${withdrawAmt.toFixed(2)} USDT submitted! (Net payout after 5% fee: ${netAmount.toFixed(2)} USDT). Status: Pending review by Admin.`,
+      message: `Withdrawal request for ${effectiveWithdrawAmt.toFixed(2)} USDT submitted! (Net payout after 5% fee: ${netAmount.toFixed(2)} USDT). Status: Pending review by Admin.`,
       record: outcome.record,
       user: outcome.updatedUser
         ? { ...outcome.updatedUser, wallet: normalizeWallet(outcome.updatedUser.wallet) }
@@ -2597,7 +3061,7 @@ const setupFrontendServing = async () => {
     try {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
-        server: { middlewareMode: true },
+        server: { middlewareMode: true, allowedHosts: true },
         appType: 'spa',
       });
       viteMiddlewareHandler = vite.middlewares;

@@ -33,16 +33,21 @@ import {
   XCircle,
   X,
   AlertCircle,
+  Bell,
   ExternalLink,
   Star,
   Headphones,
   Activity,
   Package,
+  Send,
+  UserPlus,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { fetchChatThreads, connectChatWebSocket } from '../../utils/chatClient';
 import { fetchMonitoringRecords, connectMonitorWebSocket } from '../../utils/monitoringClient';
+import { AdminAgentDetailsModal } from './AdminAgentDetailsModal';
+import { AdminCustomerEventsTab } from './AdminCustomerEventsTab';
 import { AdminProductCatalog } from './AdminProductCatalog';
 import { AdminSupportChat } from './AdminSupportChat';
 import { AdminUserMonitoring } from './AdminUserMonitoring';
@@ -100,8 +105,14 @@ export const AdminPanel: React.FC = () => {
     setCustomUserCombos,
     clearUserTax,
     createDemoAccount,
+    createAgentAccount,
+    fetchAgentDetails,
+    fetchCustomerNotices,
+    sendCustomerNotice,
+    deleteCustomerNotice,
     toggleUserWorkPermission,
     recoverUserStateAndOrder,
+    deleteUserAccount,
     resetUserWallet,
     adminUpdateUserWallet,
     switchUser,
@@ -112,7 +123,7 @@ export const AdminPanel: React.FC = () => {
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'deposits' | 'withdrawals' | 'users' | 'monitoring' | 'invites' | 'subadmins' | 'wallet' | 'catalog' | 'logs' | 'support'
+    'overview' | 'deposits' | 'withdrawals' | 'users' | 'monitoring' | 'invites' | 'subadmins' | 'wallet' | 'catalog' | 'logs' | 'support' | 'events'
   >('overview');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [supportUnreadCount, setSupportUnreadCount] = useState(0);
@@ -175,7 +186,7 @@ export const AdminPanel: React.FC = () => {
 
   // Search & filter states
   const [userSearch, setUserSearch] = useState('');
-  const [userAccountTypeFilter, setUserAccountTypeFilter] = useState<'all' | 'real' | 'demo'>('all');
+  const [userAccountTypeFilter, setUserAccountTypeFilter] = useState<'all' | 'real' | 'demo' | 'agent'>('all');
   const [inviteFilter, setInviteFilter] = useState<'all' | 'system' | 'user'>('all');
   const [depositFilter, setDepositFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending');
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'completed' | 'rejected'>('pending');
@@ -189,6 +200,18 @@ export const AdminPanel: React.FC = () => {
   const [demoWorkPermission, setDemoWorkPermission] = useState(false);
   const [createdDemoUser, setCreatedDemoUser] = useState<User | null>(null);
 
+  // Agent Account Creation & Referral Details State
+  const [showAgentModal, setShowAgentModal] = useState(false);
+  const [agentUsername, setAgentUsername] = useState('');
+  const [agentPassword, setAgentPassword] = useState('123456');
+  const [agentInviteCode, setAgentInviteCode] = useState('');
+  const [agentBalance, setAgentBalance] = useState('0');
+  const [agentWorkPermission, setAgentWorkPermission] = useState(false);
+  const [isCreatingAgent, setIsCreatingAgent] = useState(false);
+  const [createdAgentUser, setCreatedAgentUser] = useState<User | null>(null);
+  const [agentDetailsUser, setAgentDetailsUser] = useState<User | null>(null);
+  const [preselectedNoticeUserUid, setPreselectedNoticeUserUid] = useState<string | null>(null);
+
   // Balance adjustment modal state
   const [balanceModalUser, setBalanceModalUser] = useState<{ id: string; username: string; uid: string; balance: number } | null>(null);
   const [adjustType, setAdjustType] = useState<'credit' | 'debit' | 'set'>('credit');
@@ -196,6 +219,7 @@ export const AdminPanel: React.FC = () => {
   const [adjustReason, setAdjustReason] = useState('');
   const [processingDepositIds, setProcessingDepositIds] = useState<Set<string>>(new Set());
   const [processingWithdrawalIds, setProcessingWithdrawalIds] = useState<Set<string>>(new Set());
+  const [deletingUserIds, setDeletingUserIds] = useState<Set<string>>(new Set());
 
   // Password reset modal state
   const [passwordModalUser, setPasswordModalUser] = useState<{ id: string; username: string; uid: string } | null>(null);
@@ -352,6 +376,7 @@ export const AdminPanel: React.FC = () => {
           badge: supportUnreadCount > 0 ? supportUnreadCount : null,
           badgeTone: 'red' as const,
         },
+        { key: 'events' as const, label: 'Messages & Events', icon: Bell, badge: null },
         { key: 'logs' as const, label: 'Audit Logs', icon: History, badge: null },
       ],
     },
@@ -942,10 +967,10 @@ export const AdminPanel: React.FC = () => {
                             {wd.amount.toFixed(2)} USDT
                           </span>
                           <span className="text-[10px] text-amber-400 block font-medium">
-                            Fee (15%): -{(wd.feeAmount || Number((wd.amount * 0.15).toFixed(2))).toFixed(2)} USDT
+                            Fee ({wd.feePercent ?? 5}%): -{(wd.feeAmount ?? Number((wd.amount * 0.05).toFixed(2))).toFixed(2)} USDT
                           </span>
                           <span className="text-[11px] font-mono font-bold text-emerald-400 block">
-                            Net: +{(wd.netAmount || Number((wd.amount * 0.85).toFixed(2))).toFixed(2)} USDT
+                            Net: +{(wd.netAmount ?? Number((wd.amount * 0.95).toFixed(2))).toFixed(2)} USDT
                           </span>
                         </td>
                         <td className="py-3 px-3 max-w-[260px]">
@@ -988,10 +1013,12 @@ export const AdminPanel: React.FC = () => {
                                     return;
                                   }
                                   if (processingWithdrawalIds.has(wd.id)) return;
-                                  const netAmt = (wd.netAmount || Number((wd.amount * 0.85).toFixed(2))).toFixed(2);
+                                  const appliedFeePercent = wd.feePercent ?? 5;
+                                  const appliedNetPercent = 100 - appliedFeePercent;
+                                  const netAmt = (wd.netAmount ?? Number((wd.amount * (appliedNetPercent / 100)).toFixed(2))).toFixed(2);
                                   requestConfirmation({
                                     title: 'Approve Withdrawal Payout?',
-                                    description: `Are you sure you want to approve the ${wd.amount.toFixed(2)} USDT withdrawal (Net 85% payout: ${netAmt} USDT) for ${wd.username} (UID: ${wd.userUid})? Click Confirm to proceed.`,
+                                    description: `Are you sure you want to approve the ${wd.amount.toFixed(2)} USDT withdrawal (Net ${appliedNetPercent}% payout: ${netAmt} USDT) for ${wd.username} (UID: ${wd.userUid})? Click Confirm to proceed.`,
                                     confirmLabel: 'Confirm Payout',
                                     variant: 'success',
                                     onConfirm: async () => {
@@ -1018,7 +1045,7 @@ export const AdminPanel: React.FC = () => {
                               >
                                 {processingWithdrawalIds.has(wd.id)
                                   ? 'Approving...'
-                                  : `Accept Payout (85%: ${(wd.netAmount || Number((wd.amount * 0.85).toFixed(2))).toFixed(2)} USDT)`}
+                                  : `Accept Payout (${100 - (wd.feePercent ?? 5)}%: ${(wd.netAmount ?? Number((wd.amount * ((100 - (wd.feePercent ?? 5)) / 100)).toFixed(2))).toFixed(2)} USDT)`}
                               </button>
                               <button
                                 disabled={!hasPermission('can_approve_withdrawals') || processingWithdrawalIds.has(wd.id)}
@@ -1082,7 +1109,7 @@ export const AdminPanel: React.FC = () => {
           <div className="bg-[#0f1523] border border-[#1d273b] rounded-xl overflow-hidden space-y-4 p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="text-sm font-bold text-white">Registered User Database</h2>
                   <button
                     onClick={() => {
@@ -1098,9 +1125,23 @@ export const AdminPanel: React.FC = () => {
                     <Plus className="w-3.5 h-3.5" />
                     <span>Create Demo</span>
                   </button>
+                  <button
+                    onClick={() => {
+                      setAgentUsername(`agent_${Math.random().toString(36).substring(2, 7)}`);
+                      setAgentPassword('123456');
+                      setAgentInviteCode('');
+                      setAgentBalance('0');
+                      setAgentWorkPermission(false);
+                      setShowAgentModal(true);
+                    }}
+                    className="px-2.5 py-1 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-semibold text-[11px] rounded-lg shadow-xs flex items-center gap-1 transition-all cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Create Agent</span>
+                  </button>
                 </div>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Track auto-assigned 6-digit UIDs, referral codes, work authorizations, demo accounts, and cycle locks
+                  Track auto-assigned 6-digit UIDs, referral codes, work authorizations, demo accounts, agent accounts, and cycle locks
                 </p>
               </div>
 
@@ -1126,7 +1167,7 @@ export const AdminPanel: React.FC = () => {
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    Real ({users.filter((u) => !u.isDemoAccount).length})
+                    Real ({users.filter((u) => !u.isDemoAccount && !u.isAgentAccount).length})
                   </button>
                   <button
                     onClick={() => setUserAccountTypeFilter('demo')}
@@ -1137,6 +1178,16 @@ export const AdminPanel: React.FC = () => {
                     }`}
                   >
                     Demo ({users.filter((u) => !!u.isDemoAccount).length})
+                  </button>
+                  <button
+                    onClick={() => setUserAccountTypeFilter('agent')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                      userAccountTypeFilter === 'agent'
+                        ? 'bg-violet-900/60 text-violet-200 border border-violet-500/40 shadow-xs'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Agent ({users.filter((u) => !!u.isAgentAccount).length})
                   </button>
                 </div>
 
@@ -1172,8 +1223,9 @@ export const AdminPanel: React.FC = () => {
                 <tbody className="divide-y divide-[#1a2336]">
                   {users
                     .filter((u) => {
-                      if (userAccountTypeFilter === 'real') return !u.isDemoAccount;
+                      if (userAccountTypeFilter === 'real') return !u.isDemoAccount && !u.isAgentAccount;
                       if (userAccountTypeFilter === 'demo') return !!u.isDemoAccount;
+                      if (userAccountTypeFilter === 'agent') return !!u.isAgentAccount;
                       return true;
                     })
                     .filter((u) => {
@@ -1188,11 +1240,33 @@ export const AdminPanel: React.FC = () => {
                           u.uid === user.referredBy ||
                           (user.referredBy && u.username.toLowerCase() === user.referredBy.toLowerCase())
                       );
+                      const agentReferralCount = user.isAgentAccount
+                        ? users.filter((child) => {
+                            if (String(child.uid) === String(user.uid)) return false;
+                            const ref = String(child.referredBy || '').trim().toUpperCase();
+                            return Boolean(
+                              ref &&
+                              (ref === String(user.inviteCode || '').trim().toUpperCase() ||
+                                ref === String(user.uid).trim().toUpperCase() ||
+                                ref === String(user.username || '').trim().toUpperCase())
+                            );
+                          }).length
+                        : 0;
                       return (
                       <tr
                         key={user.id}
-                        onClick={() => setRecoveryModalUser(user)}
-                        title="Click row to open Edit User State & Order Details"
+                        onClick={() => {
+                          if (user.isAgentAccount) {
+                            setAgentDetailsUser(user);
+                          } else {
+                            setRecoveryModalUser(user);
+                          }
+                        }}
+                        title={
+                          user.isAgentAccount
+                            ? 'Click row to view Agent referred accounts & deposit details'
+                            : 'Click row to open Edit User State & Order Details'
+                        }
                         className="hover:bg-[#141d2f] transition-colors cursor-pointer group align-middle"
                       >
                         <td className="py-2 px-1.5 sm:px-2 max-w-[170px]">
@@ -1203,6 +1277,11 @@ export const AdminPanel: React.FC = () => {
                             {user.isDemoAccount && (
                               <span className="px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-black uppercase tracking-wider shrink-0">
                                 Demo
+                              </span>
+                            )}
+                            {user.isAgentAccount && (
+                              <span className="px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[9px] font-black uppercase tracking-wider shrink-0">
+                                Agent ({agentReferralCount})
                               </span>
                             )}
                           </div>
@@ -1279,7 +1358,7 @@ export const AdminPanel: React.FC = () => {
                               <div className="flex items-center gap-1">
                                 <span
                                   className="font-mono text-[11px] text-emerald-400 font-bold truncate select-all cursor-pointer hover:underline"
-                                  title={`${user.wallet.walletAddress} (Locked)`}
+                                  title={`${user.wallet.walletAddress} (${user.isDemoAccount ? 'Demo Editable' : 'Locked'})`}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     navigator.clipboard.writeText(user.wallet!.walletAddress);
@@ -1288,7 +1367,9 @@ export const AdminPanel: React.FC = () => {
                                 >
                                   {user.wallet.walletAddress.substring(0, 5)}...{user.wallet.walletAddress.substring(user.wallet.walletAddress.length - 4)}
                                 </span>
-                                <Lock className="w-2.5 h-2.5 text-amber-400 shrink-0" aria-label="Wallet Locked" />
+                                {!user.isDemoAccount && (
+                                  <Lock className="w-2.5 h-2.5 text-amber-400 shrink-0" aria-label="Wallet Locked" />
+                                )}
                               </div>
                               <span className="text-[10px] text-slate-400 block truncate">
                                 {user.wallet.accountName}
@@ -1681,6 +1762,19 @@ export const AdminPanel: React.FC = () => {
                               <Wallet className="w-3 h-3" />
                             </button>
 
+                            {/* Send Pop-up Message / Event to Individual Customer */}
+                            <button
+                              onClick={() => {
+                                setPreselectedNoticeUserUid(String(user.uid));
+                                setActiveTab('events');
+                              }}
+                              title="Send Message / Event Pop-up to this Customer"
+                              aria-label="Send Message or Event"
+                              className="w-6 h-6 bg-[#141c2d] hover:bg-[#1c273d] text-amber-300 rounded-md transition-colors inline-flex items-center justify-center border border-[#222f46] hover:border-amber-500/40 cursor-pointer"
+                            >
+                              <Send className="w-3 h-3" />
+                            </button>
+
                             {/* Reset Password */}
                             <button
                               onClick={() => {
@@ -1728,6 +1822,50 @@ export const AdminPanel: React.FC = () => {
                               ) : (
                                 <CheckCircle2 className="w-3 h-3" />
                               )}
+                            </button>
+
+                            {/* Permanently Delete User */}
+                            <button
+                              disabled={deletingUserIds.has(user.id)}
+                              onClick={() => {
+                                if (!hasPermission('can_manage_users')) {
+                                  notify({
+                                    success: false,
+                                    message: 'Permission denied: Your role cannot delete user accounts.',
+                                  });
+                                  return;
+                                }
+                                if (deletingUserIds.has(user.id)) return;
+                                requestConfirmation({
+                                  title: 'Delete User Account Permanently?',
+                                  description: `Are you sure you want to permanently delete ${user.username} (UID: ${user.uid}, Balance: $${user.balance.toFixed(2)}) and all associated records from the database? This cannot be undone.`,
+                                  confirmLabel: 'Confirm Delete',
+                                  variant: 'danger',
+                                  onConfirm: async () => {
+                                    setDeletingUserIds((prev) => new Set(prev).add(user.id));
+                                    try {
+                                      const res = await deleteUserAccount(user.id);
+                                      notify(res);
+                                    } finally {
+                                      setDeletingUserIds((prev) => {
+                                        const next = new Set(prev);
+                                        next.delete(user.id);
+                                        return next;
+                                      });
+                                    }
+                                  },
+                                });
+                              }}
+                              title="Permanently Delete User Account from Database"
+                              aria-label="Delete User Account"
+                              className={`h-6 px-2 rounded-md transition-colors inline-flex items-center gap-1 border text-[11px] font-semibold whitespace-nowrap ${
+                                deletingUserIds.has(user.id)
+                                  ? 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed'
+                                  : 'bg-red-500/10 hover:bg-red-500/25 text-red-400 hover:text-red-300 border-red-500/35 cursor-pointer'
+                              }`}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{deletingUserIds.has(user.id) ? 'Deleting...' : 'Delete'}</span>
                             </button>
                           </div>
                         </td>
@@ -2496,6 +2634,21 @@ export const AdminPanel: React.FC = () => {
         {/* 11. PRODUCT CATALOG & AUTO-GENERATOR TAB */}
         {/* ------------------------------------------------------------- */}
         {activeTab === 'catalog' && <AdminProductCatalog onNotify={notify} />}
+
+        {/* ------------------------------------------------------------- */}
+        {/* 12. ADMIN MESSAGES & EVENTS POP-UP TAB */}
+        {/* ------------------------------------------------------------- */}
+        {activeTab === 'events' && (
+          <AdminCustomerEventsTab
+            users={users}
+            preselectedUserUid={preselectedNoticeUserUid}
+            onClearPreselectedUser={() => setPreselectedNoticeUserUid(null)}
+            fetchCustomerNotices={fetchCustomerNotices}
+            sendCustomerNotice={sendCustomerNotice}
+            deleteCustomerNotice={deleteCustomerNotice}
+            onNotify={notify}
+          />
+        )}
         </main>
       </div>
 
@@ -3611,13 +3764,22 @@ export const AdminPanel: React.FC = () => {
                 </span>
               </div>
 
-              {/* Fixed TRC-20 Address Pool */}
+              {/* TRC-20 Address (Pool Preset or Custom Changeable Address) */}
               <div>
                 <label className="text-[11px] text-slate-300 font-semibold block mb-1.5 flex items-center justify-between">
-                  <span>Preset TRC-20 Wallet Address Pool (Select 1 of 5)</span>
-                  <span className="text-[10px] text-cyan-400 font-normal">Fixed Pool</span>
+                  <span>Demo TRC-20 Wallet Address (Select Preset or Enter Custom)</span>
+                  <span className="text-[10px] text-cyan-400 font-normal">Changeable Anytime</span>
                 </label>
-                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                <div className="mb-2">
+                  <input
+                    type="text"
+                    value={demoSelectedAddress}
+                    onChange={(e) => setDemoSelectedAddress(e.target.value.trim())}
+                    placeholder="Enter any TRC-20 address (starts with T)"
+                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-cyan-300 font-mono text-[11px] focus:outline-hidden focus:ring-1 focus:ring-cyan-500"
+                  />
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
                   {DEMO_TRC20_ADDRESS_POOL.map((addr, idx) => {
                     const isSelected = demoSelectedAddress === addr;
                     return (
@@ -3891,7 +4053,15 @@ export const AdminPanel: React.FC = () => {
                 <span className="text-slate-400">Current Bound Status:</span>
                 {walletModalUser.wallet ? (
                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold flex items-center gap-1">
-                    <Lock className="w-3 h-3" /> Locked & Active
+                    {walletModalUser.isDemoAccount ? (
+                      <>
+                        <CheckCircle2 className="w-3 h-3" /> Bound (Demo Editable)
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3 h-3" /> Locked & Active
+                      </>
+                    )}
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-bold">
@@ -4015,11 +4185,247 @@ export const AdminPanel: React.FC = () => {
                 className="w-full py-2 px-3 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Save & Lock Corrected Address</span>
+                <span>
+                  {walletModalUser.isDemoAccount ? 'Save Demo TRC-20 Address' : 'Save & Lock Corrected Address'}
+                </span>
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* AGENT ACCOUNT CREATION MODAL */}
+      {/* ------------------------------------------------------------- */}
+      {showAgentModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-slate-950 border border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 my-8">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-violet-500/20 text-violet-300 flex items-center justify-center border border-violet-500/30">
+                  <UserPlus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Create Agent Account</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Track all accounts created with this agent&apos;s invite code and their deposits
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowAgentModal(false)}
+                className="text-slate-400 hover:text-white p-1 rounded-md cursor-pointer"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                    Agent Username
+                  </label>
+                  <input
+                    type="text"
+                    value={agentUsername}
+                    onChange={(e) => setAgentUsername(e.target.value)}
+                    placeholder="e.g. agent_karim"
+                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-medium focus:outline-hidden focus:ring-1 focus:ring-violet-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                    Login Password
+                  </label>
+                  <input
+                    type="text"
+                    value={agentPassword}
+                    onChange={(e) => setAgentPassword(e.target.value)}
+                    placeholder="123456"
+                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-medium focus:outline-hidden focus:ring-1 focus:ring-violet-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                  Agent Invite Code (Optional — auto-generated if blank)
+                </label>
+                <input
+                  type="text"
+                  value={agentInviteCode}
+                  onChange={(e) => setAgentInviteCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. AG2026 or leave blank for auto"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-emerald-400 font-mono font-bold focus:outline-hidden focus:ring-1 focus:ring-violet-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                  Initial Balance (USDT)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="10"
+                  value={agentBalance}
+                  onChange={(e) => setAgentBalance(e.target.value)}
+                  placeholder="0"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono font-bold focus:outline-hidden focus:ring-1 focus:ring-violet-500"
+                />
+              </div>
+
+              <div className="bg-slate-900/70 border border-slate-800 p-3 rounded-xl flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  id="agentWorkPermCheck"
+                  checked={agentWorkPermission}
+                  onChange={(e) => setAgentWorkPermission(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-700 text-violet-500 focus:ring-violet-500 cursor-pointer"
+                />
+                <label htmlFor="agentWorkPermCheck" className="cursor-pointer">
+                  <span className="font-semibold text-white block text-[11px]">
+                    Grant Work Permission
+                  </span>
+                  <span className="text-[10px] text-slate-400 block">
+                    Optional: enable task grabbing on this agent account immediately.
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-2 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAgentModal(false)}
+                className="flex-1 py-2 bg-slate-800 text-slate-300 rounded-lg text-xs font-semibold hover:bg-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isCreatingAgent}
+                onClick={async () => {
+                  const bal = parseFloat(agentBalance);
+                  if (!agentUsername.trim()) {
+                    notify({ success: false, message: 'Please enter an agent username.' });
+                    return;
+                  }
+                  if (isNaN(bal) || bal < 0) {
+                    notify({ success: false, message: 'Please enter a valid initial balance.' });
+                    return;
+                  }
+                  setIsCreatingAgent(true);
+                  try {
+                    const res = await createAgentAccount({
+                      username: agentUsername.trim(),
+                      password: agentPassword.trim() || '123456',
+                      inviteCode: agentInviteCode.trim() || undefined,
+                      initialBalance: bal,
+                      workPermission: agentWorkPermission,
+                    });
+                    notify(res);
+                    if (res.success && res.user) {
+                      setShowAgentModal(false);
+                      setCreatedAgentUser(res.user);
+                    }
+                  } finally {
+                    setIsCreatingAgent(false);
+                  }
+                }}
+                className="flex-1 py-2 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 disabled:opacity-50 text-white font-bold rounded-lg text-xs transition-all shadow-md cursor-pointer"
+              >
+                {isCreatingAgent ? 'Creating...' : 'Create Agent Account'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* CREATED AGENT ACCOUNT CONFIRMATION MODAL */}
+      {/* ------------------------------------------------------------- */}
+      {createdAgentUser && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-slate-950 border border-violet-500/40 rounded-2xl w-full max-w-md p-5 space-y-4">
+            <div className="text-center space-y-1">
+              <div className="w-12 h-12 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30 flex items-center justify-center mx-auto mb-2">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-bold text-white">Agent Account Created!</h3>
+              <p className="text-xs text-slate-400">
+                Click this agent row anytime in User Directory to see all registered accounts and customer deposits.
+              </p>
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2 text-xs">
+              <div className="flex justify-between items-center py-1 border-b border-slate-800">
+                <span className="text-slate-400">Agent Username:</span>
+                <span className="font-bold text-white">{createdAgentUser.username}</span>
+              </div>
+              <div className="flex justify-between items-center py-1 border-b border-slate-800">
+                <span className="text-slate-400">Password:</span>
+                <span className="font-mono font-bold text-violet-300">{createdAgentUser.password}</span>
+              </div>
+              <div className="flex justify-between items-center py-1 border-b border-slate-800">
+                <span className="text-slate-400">Assigned UID:</span>
+                <span className="font-mono font-bold text-amber-400">{createdAgentUser.uid}</span>
+              </div>
+              <div className="flex justify-between items-center py-1">
+                <span className="text-slate-400">Agent Invite Code:</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono font-black text-emerald-400">{createdAgentUser.inviteCode}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(createdAgentUser.inviteCode);
+                      notify({ success: true, message: 'Copied Agent invite code!' });
+                    }}
+                    className="p-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setCreatedAgentUser(null)}
+                className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = createdAgentUser;
+                  setCreatedAgentUser(null);
+                  setAgentDetailsUser(target);
+                }}
+                className="flex-1 py-2.5 bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs rounded-xl cursor-pointer"
+              >
+                View Agent Details
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* AGENT ACCOUNT REFERRAL & DEPOSIT DETAILS MODAL */}
+      {/* ------------------------------------------------------------- */}
+      {agentDetailsUser && (
+        <AdminAgentDetailsModal
+          agent={users.find((u) => u.id === agentDetailsUser.id) || agentDetailsUser}
+          users={users}
+          deposits={deposits}
+          fetchAgentDetails={fetchAgentDetails}
+          onClose={() => setAgentDetailsUser(null)}
+          onNotify={notify}
+        />
       )}
 
       {/* ------------------------------------------------------------- */}

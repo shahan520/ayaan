@@ -8,6 +8,7 @@ import {
   Globe,
   LogOut,
   MessageCircle,
+  Search,
   Settings,
   UserCheck,
   Users,
@@ -17,7 +18,8 @@ import {
 } from 'lucide-react';
 import React, { useRef, useState } from 'react';
 import { useApp } from '../../../context/AppContext';
-import { LanguageCode, SUPPORTED_LANGUAGES } from '../../../utils/i18n';
+import { normalizeLanguageCode, SUPPORTED_LANGUAGES } from '../../../utils/i18n';
+import { CountryFlag, getCountryCodeFromLocale } from '../../common/CountryFlag';
 
 interface Props {
   onNavigate: (page: string) => void;
@@ -30,7 +32,8 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showLanguageModal, setShowLanguageModal] = useState(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [languageSearch, setLanguageSearch] = useState('');
+  const [toastMsg, setToastMsg] = useState<{ text: string; countryCode?: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -44,7 +47,7 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        setToastMsg('Image size must be less than 5MB');
+        setToastMsg({ text: 'Image size must be less than 5MB' });
         setTimeout(() => setToastMsg(null), 3000);
         return;
       }
@@ -53,7 +56,7 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
         const result = event.target?.result as string;
         if (result) {
           updateUserAvatar(result);
-          setToastMsg(t('avatarUpdated'));
+          setToastMsg({ text: t('avatarUpdated') });
           setTimeout(() => setToastMsg(null), 3000);
         }
       };
@@ -61,16 +64,32 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
     }
   };
 
-  const currentLanguageLabel =
-    SUPPORTED_LANGUAGES.find((l) => l.code === language)?.label || 'English (UK)';
+  const normalizedLanguage = normalizeLanguageCode(language);
+  const currentLanguageOption =
+    SUPPORTED_LANGUAGES.find((l) => l.code === normalizedLanguage) || SUPPORTED_LANGUAGES[1];
+  const currentCountryCode = getCountryCodeFromLocale(currentLanguageOption.code);
+
+  const filteredLanguages = SUPPORTED_LANGUAGES.filter((langOpt) => {
+    const q = languageSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      langOpt.country.toLowerCase().includes(q) ||
+      langOpt.label.toLowerCase().includes(q) ||
+      langOpt.nativeName.toLowerCase().includes(q) ||
+      langOpt.code.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="min-h-full w-full bg-slate-100/70 pb-24 relative select-none font-sans">
       {/* Toast Notification */}
       {toastMsg && (
         <div className="fixed top-14 inset-x-0 z-50 flex justify-center px-4 pointer-events-none">
-          <div className="bg-slate-900/95 text-white text-xs font-semibold px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700 animate-in fade-in zoom-in-95">
-            {toastMsg}
+          <div className="bg-slate-900/95 text-white text-xs font-semibold px-4 py-2.5 rounded-2xl shadow-2xl border border-slate-700 animate-in fade-in zoom-in-95 flex items-center gap-2">
+            {toastMsg.countryCode && (
+              <CountryFlag countryCode={toastMsg.countryCode} className="w-5 h-3.5" />
+            )}
+            <span>{toastMsg.text}</span>
           </div>
         </div>
       )}
@@ -395,13 +414,17 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
               {/* Language Settings row matching screenshot */}
               <button
                 type="button"
-                onClick={() => setShowLanguageModal(true)}
-                className="w-full p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between text-left transition-colors cursor-pointer group"
+                onClick={() => {
+                  setLanguageSearch('');
+                  setShowLanguageModal(true);
+                }}
+                className="w-full p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between text-left transition-colors cursor-pointer group gap-2"
               >
-                <span className="text-slate-800 font-semibold">{t('languageSettings')}</span>
-                <span className="text-slate-500 font-medium text-xs flex items-center gap-1 group-hover:text-slate-800">
-                  <span>{currentLanguageLabel}</span>
-                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                <span className="text-slate-800 font-semibold shrink-0">{t('languageSettings')}</span>
+                <span className="text-slate-500 font-medium text-xs flex items-center gap-1.5 group-hover:text-slate-800 min-w-0">
+                  <CountryFlag countryCode={currentCountryCode} className="w-5 h-3.5" />
+                  <span className="truncate">{currentLanguageOption.label}</span>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                 </span>
               </button>
 
@@ -430,14 +453,14 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
       )}
 
       {/* ------------------------------------------------------------- */}
-      {/* 3. MULTI-LANGUAGE SELECTION MODAL */}
+      {/* 3. MULTI-LANGUAGE SELECTION MODAL (36 Countries with Flags) */}
       {/* ------------------------------------------------------------- */}
       {showLanguageModal && (
         <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-sm bg-white rounded-2xl p-5 shadow-2xl border border-slate-200 space-y-4 max-h-[85vh] flex flex-col">
+          <div className="w-full max-w-sm bg-white rounded-2xl p-5 shadow-2xl border border-slate-200 space-y-3 max-h-[85vh] flex flex-col">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <div className="flex items-center gap-2">
-                <Globe className="w-4 h-4 text-red-600" />
+                <Globe className="w-4 h-4 text-red-600 shrink-0" />
                 <h3 className="font-bold text-slate-900 text-sm">{t('selectLanguage')}</h3>
               </div>
               <button
@@ -449,28 +472,51 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
               </button>
             </div>
 
-            {/* Language Options List */}
+            {/* Compact Country/Language Filter */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={languageSearch}
+                onChange={(e) => setLanguageSearch(e.target.value)}
+                placeholder={t('searchLanguage')}
+                className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-red-500/30 focus:border-red-400"
+              />
+            </div>
+
+            {/* Country & Language Options List */}
             <div className="space-y-1.5 overflow-y-auto flex-1 pr-1">
-              {SUPPORTED_LANGUAGES.map((langOpt) => {
-                const isSelected = language === langOpt.code;
+              {filteredLanguages.map((langOpt) => {
+                const isSelected = normalizedLanguage === langOpt.code;
+                const optCountryCode = getCountryCodeFromLocale(langOpt.code);
                 return (
                   <button
                     key={langOpt.code}
+                    type="button"
                     onClick={() => {
                       setLanguage(langOpt.code);
                       setShowLanguageModal(false);
-                      setToastMsg(`Language changed to ${langOpt.label}`);
+                      setLanguageSearch('');
+                      setToastMsg({ text: langOpt.label, countryCode: optCountryCode });
                       setTimeout(() => setToastMsg(null), 2500);
                     }}
-                    className={`w-full p-3 rounded-xl flex items-center justify-between text-left transition-all cursor-pointer ${
+                    className={`w-full p-2.5 rounded-xl flex items-center justify-between text-left transition-all cursor-pointer gap-2 ${
                       isSelected
                         ? 'bg-red-50/80 border border-red-300 text-red-950 font-bold shadow-2xs'
                         : 'bg-slate-50 hover:bg-slate-100 border border-transparent text-slate-700 font-medium'
                     }`}
                   >
-                    <div>
-                      <span className="text-xs block font-bold">{langOpt.nativeName}</span>
-                      <span className="text-[10px] text-slate-400">{langOpt.label}</span>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-9 h-7 rounded-md bg-white border border-slate-200/80 flex items-center justify-center shrink-0 shadow-2xs"
+                        aria-hidden="true"
+                      >
+                        <CountryFlag countryCode={optCountryCode} className="w-6 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <span className="text-xs block font-bold truncate">{langOpt.nativeName}</span>
+                        <span className="text-[10px] text-slate-500 block truncate">{langOpt.label}</span>
+                      </div>
                     </div>
 
                     {isSelected && (
@@ -481,6 +527,9 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
                   </button>
                 );
               })}
+              {filteredLanguages.length === 0 && (
+                <p className="text-center text-xs text-slate-400 py-6">No matching country or language found.</p>
+              )}
             </div>
 
             <button

@@ -1,7 +1,7 @@
-import { Calendar, Headphones, Home, ShoppingBag, User as UserIcon } from 'lucide-react';
+import { Bell, Calendar, CheckCircle2, Clock, Headphones, Home, ShoppingBag, User as UserIcon, X } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { DepositNavigationParams } from '../../types';
+import { CustomerNotice, DepositNavigationParams } from '../../types';
 import {
   connectMonitorWebSocket,
   trackUserSessionStart,
@@ -20,12 +20,59 @@ import { RecordTab } from './tabs/RecordTab';
 import { ServiceTab } from './tabs/ServiceTab';
 
 export const UserApp: React.FC = () => {
-  const { currentUser, t } = useApp();
+  const { currentUser, t, fetchCustomerNotices, acknowledgeCustomerNotices } = useApp();
   const [currentTab, setCurrentTab] = useState<'home' | 'service' | 'menu' | 'record' | 'mine'>('home');
   const [activeSubpage, setActiveSubpage] = useState<string | null>(null);
   const [depositNavParams, setDepositNavParams] = useState<DepositNavigationParams | null>(null);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [menuVisitKey, setMenuVisitKey] = useState<number>(0);
+  const [unreadNotices, setUnreadNotices] = useState<CustomerNotice[]>([]);
+  const [dismissedNoticeIds, setDismissedNoticeIds] = useState<Set<string>>(new Set());
+
+  // Fetch unread Admin Messages / Events when customer opens their account
+  useEffect(() => {
+    if (!currentUser?.uid) {
+      setUnreadNotices([]);
+      return;
+    }
+    let mounted = true;
+    const loadUnreadNotices = async () => {
+      const list = await fetchCustomerNotices({
+        userUid: currentUser.uid,
+        unreadOnly: true,
+      });
+      if (mounted) {
+        setUnreadNotices(list.filter((n) => !dismissedNoticeIds.has(n.id)));
+      }
+    };
+    loadUnreadNotices();
+    const timer = setInterval(loadUnreadNotices, 8000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+    };
+  }, [currentUser?.uid, dismissedNoticeIds, fetchCustomerNotices]);
+
+  const handleAcknowledgeNotice = async (notice: CustomerNotice) => {
+    setDismissedNoticeIds((prev) => new Set(prev).add(notice.id));
+    setUnreadNotices((prev) => prev.filter((n) => n.id !== notice.id));
+    if (currentUser?.uid) {
+      await acknowledgeCustomerNotices(currentUser.uid, [notice.id]);
+    }
+  };
+
+  const handleAcknowledgeAllNotices = async () => {
+    const ids = unreadNotices.map((n) => n.id);
+    setDismissedNoticeIds((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.add(id));
+      return next;
+    });
+    setUnreadNotices([]);
+    if (currentUser?.uid && ids.length > 0) {
+      await acknowledgeCustomerNotices(currentUser.uid, ids);
+    }
+  };
 
   // Silent real-time presence & session/location capture (zero impact on UI or core workflows)
   useEffect(() => {
@@ -238,6 +285,89 @@ export const UserApp: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Admin Message / Event Pop-up when customer opens account */}
+      {unreadNotices.length > 0 && (() => {
+        const activeNotice = unreadNotices[0];
+        const typeLabel =
+          activeNotice.eventType === 'inactivity_reminder'
+            ? 'Activity Reminder'
+            : activeNotice.eventType === 'event'
+            ? 'Platform Event'
+            : activeNotice.eventType === 'notice'
+            ? 'Official Notice'
+            : 'Message from Support';
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in select-none">
+            <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl overflow-hidden border border-amber-300">
+              <div className="bg-gradient-to-r from-[#7a0a14] to-[#56060d] px-5 py-4 flex items-center justify-between text-white">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                    <Bell className="w-5 h-5 text-amber-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 block">
+                      {typeLabel}
+                    </span>
+                    <h3 className="text-sm font-black truncate">{activeNotice.title}</h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleAcknowledgeNotice(activeNotice)}
+                  aria-label="Close message"
+                  className="p-1 rounded-full hover:bg-white/15 text-white/80 hover:text-white transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <div className="bg-amber-50/70 border border-amber-200/80 rounded-2xl p-3.5 text-left">
+                  <p className="text-xs text-slate-800 font-medium leading-relaxed whitespace-pre-line">
+                    {activeNotice.message}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+                  <span className="flex items-center gap-1">
+                    <Clock className="w-3 h-3" />
+                    <span>{activeNotice.createdAt}</span>
+                  </span>
+                  {unreadNotices.length > 1 && (
+                    <span className="font-bold text-[#7a0a14]">
+                      1 of {unreadNotices.length} unread
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAcknowledgeNotice(activeNotice)}
+                    className="w-full py-3 rounded-xl bg-[#7a0a14] hover:bg-[#5e070e] text-white text-xs font-black transition-colors shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {unreadNotices.length > 1 ? 'Acknowledge & Next' : 'Acknowledge & Close'}
+                    </span>
+                  </button>
+
+                  {unreadNotices.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleAcknowledgeAllNotices}
+                      className="w-full py-2 text-[11px] font-bold text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      Mark all ({unreadNotices.length}) as read
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Global Auth Modal */}
       <AuthModal

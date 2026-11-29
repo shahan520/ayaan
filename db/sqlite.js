@@ -93,6 +93,7 @@ db.exec(`
     cycleStartBalance REAL NOT NULL DEFAULT 30,
     customCombosJson TEXT NOT NULL DEFAULT '[]',
     isDemoAccount INTEGER NOT NULL DEFAULT 0,
+    isAgentAccount INTEGER NOT NULL DEFAULT 0,
     createdAt TEXT DEFAULT '',
     updatedAt TEXT DEFAULT ''
   );
@@ -245,7 +246,35 @@ db.exec(`
     valueJson TEXT NOT NULL,
     updatedAt TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS customer_notices (
+    id TEXT PRIMARY KEY,
+    targetUserUid TEXT NOT NULL,
+    targetUsername TEXT NOT NULL DEFAULT '',
+    senderAdmin TEXT NOT NULL DEFAULT 'Admin',
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    eventType TEXT NOT NULL DEFAULT 'message',
+    isRead INTEGER NOT NULL DEFAULT 0,
+    readAt TEXT DEFAULT NULL,
+    createdAt TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_customer_notices_target ON customer_notices(targetUserUid, isRead);
+  CREATE INDEX IF NOT EXISTS idx_customer_notices_created ON customer_notices(createdAt DESC);
 `);
+
+// Safely upgrade existing users table without modifying/deleting existing rows
+try {
+  const existingUserCols = new Set(
+    db.prepare('PRAGMA table_info(users)').all().map((c) => c.name)
+  );
+  if (!existingUserCols.has('isAgentAccount')) {
+    db.exec('ALTER TABLE users ADD COLUMN isAgentAccount INTEGER NOT NULL DEFAULT 0');
+  }
+} catch (err) {
+  console.warn('SQLite users migration note:', err.message);
+}
 
 // Safely upgrade existing withdrawals table without modifying/deleting existing rows
 try {
@@ -340,6 +369,7 @@ const rowToUser = (row) => {
     cycleStartBalance: typeof row.cycleStartBalance === 'number' ? row.cycleStartBalance : 30,
     customCombos: Array.isArray(customCombos) ? customCombos : [],
     isDemoAccount: row.isDemoAccount === 1 || row.referredBy === 'ADMIN_DEMO',
+    isAgentAccount: row.isAgentAccount === 1 || row.referredBy === 'ADMIN_AGENT',
     createdAt: row.createdAt || '',
     updatedAt: row.updatedAt || '',
   };
@@ -393,6 +423,7 @@ const userToParams = (u) => {
     cycleStartBalance: typeof u.cycleStartBalance === 'number' ? u.cycleStartBalance : 30,
     customCombosJson: JSON.stringify(combosArr),
     isDemoAccount: u.isDemoAccount === true || u.isDemoAccount === 1 ? 1 : 0,
+    isAgentAccount: u.isAgentAccount === true || u.isAgentAccount === 1 ? 1 : 0,
     createdAt: u.createdAt || nowStr,
     updatedAt: u.updatedAt || nowStr,
   };
@@ -498,7 +529,7 @@ const stmtInsertIgnoreUser = db.prepare(`
     todayCommission, yesterdayCommission, lastActiveDate, isVipAccount, isLockedAccount,
     workPermission, completedTasksCount, currentCycleTasks, cycleNumber,
     cycleApprovedByAdmin, comboOrderStep, cycleStartBalance, customCombosJson,
-    isDemoAccount, createdAt, updatedAt
+    isDemoAccount, isAgentAccount, createdAt, updatedAt
   ) VALUES (
     @uid, @id, @username, @password, @withdrawalPassword, @inviteCode, @referredBy,
     @balance, @frozenBalance, @vipLevel, @status, @avatarUrl, @walletJson, @taxPaid,
@@ -506,7 +537,7 @@ const stmtInsertIgnoreUser = db.prepare(`
     @todayCommission, @yesterdayCommission, @lastActiveDate, @isVipAccount, @isLockedAccount,
     @workPermission, @completedTasksCount, @currentCycleTasks, @cycleNumber,
     @cycleApprovedByAdmin, @comboOrderStep, @cycleStartBalance, @customCombosJson,
-    @isDemoAccount, @createdAt, @updatedAt
+    @isDemoAccount, @isAgentAccount, @createdAt, @updatedAt
   )
 `);
 
@@ -518,7 +549,7 @@ const stmtUpsertUser = db.prepare(`
     todayCommission, yesterdayCommission, lastActiveDate, isVipAccount, isLockedAccount,
     workPermission, completedTasksCount, currentCycleTasks, cycleNumber,
     cycleApprovedByAdmin, comboOrderStep, cycleStartBalance, customCombosJson,
-    isDemoAccount, createdAt, updatedAt
+    isDemoAccount, isAgentAccount, createdAt, updatedAt
   ) VALUES (
     @uid, @id, @username, @password, @withdrawalPassword, @inviteCode, @referredBy,
     @balance, @frozenBalance, @vipLevel, @status, @avatarUrl, @walletJson, @taxPaid,
@@ -526,7 +557,7 @@ const stmtUpsertUser = db.prepare(`
     @todayCommission, @yesterdayCommission, @lastActiveDate, @isVipAccount, @isLockedAccount,
     @workPermission, @completedTasksCount, @currentCycleTasks, @cycleNumber,
     @cycleApprovedByAdmin, @comboOrderStep, @cycleStartBalance, @customCombosJson,
-    @isDemoAccount, @createdAt, @updatedAt
+    @isDemoAccount, @isAgentAccount, @createdAt, @updatedAt
   )
   ON CONFLICT(uid) DO UPDATE SET
     id = excluded.id,
@@ -561,6 +592,7 @@ const stmtUpsertUser = db.prepare(`
     cycleStartBalance = excluded.cycleStartBalance,
     customCombosJson = excluded.customCombosJson,
     isDemoAccount = excluded.isDemoAccount,
+    isAgentAccount = excluded.isAgentAccount,
     updatedAt = excluded.updatedAt
 `);
 
@@ -707,6 +739,72 @@ export const updateUserFields = (identifier, updates = {}) => {
     merged.wallet = normalizeWallet(updates.wallet);
   }
   return saveUser(merged);
+};
+
+export const getDeletedUserUids = () => {
+  try {
+    const row = db
+      .prepare('SELECT valueJson FROM app_settings WHERE key = ?')
+      .get('deleted_user_uids');
+    if (row && row.valueJson) {
+      const parsed = JSON.parse(row.valueJson);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.map((v) => String(v)));
+      }
+    }
+  } catch {}
+  return new Set();
+};
+
+export const markUserUidDeleted = (uid) => {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return;
+  const current = getDeletedUserUids();
+  current.add(cleanUid);
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO app_settings (key, valueJson, updatedAt)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      valueJson = excluded.valueJson,
+      updatedAt = excluded.updatedAt
+  `).run('deleted_user_uids', JSON.stringify(Array.from(current)), nowIso);
+};
+
+export const deleteUserCompletely = ({ uid, id, username } = {}) => {
+  const tx = db.transaction(() => {
+    const target = findUserByIdentifier({ uid, id, username });
+    if (!target) {
+      return { deleted: false, user: null };
+    }
+
+    const targetUid = String(target.uid);
+    const targetId = String(target.id || '');
+
+    db.prepare('DELETE FROM users WHERE uid = ?').run(targetUid);
+    db.prepare("DELETE FROM deposits WHERE userUid = ? OR (userId != '' AND userId = ?)").run(
+      targetUid,
+      targetId
+    );
+    db.prepare("DELETE FROM withdrawals WHERE userUid = ? OR (userId != '' AND userId = ?)").run(
+      targetUid,
+      targetId
+    );
+    db.prepare("DELETE FROM orders WHERE userUid = ? OR (userId != '' AND userId = ?)").run(
+      targetUid,
+      targetId
+    );
+    db.prepare('DELETE FROM combo_rules WHERE targetUserUid = ?').run(targetUid);
+    db.prepare('DELETE FROM chat_messages WHERE userUid = ?').run(targetUid);
+    db.prepare('DELETE FROM user_monitoring WHERE userUid = ?').run(targetUid);
+    db.prepare('DELETE FROM customer_notices WHERE targetUserUid = ?').run(targetUid);
+
+    markUserUidDeleted(targetUid);
+
+    return { deleted: true, user: target };
+  });
+
+  return tx();
 };
 
 export const getAllDeposits = () => {
@@ -1146,6 +1244,95 @@ export const upsertMonitoringRow = (uid, patch = {}) => {
   return getMonitoringRecordByUid(cleanUid);
 };
 
+const rowToCustomerNotice = (row) => {
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    targetUserUid: String(row.targetUserUid),
+    targetUsername: String(row.targetUsername || ''),
+    senderAdmin: String(row.senderAdmin || 'Admin'),
+    title: String(row.title || ''),
+    message: String(row.message || ''),
+    eventType: String(row.eventType || 'message'),
+    isRead: row.isRead === 1,
+    readAt: row.readAt || null,
+    createdAt: String(row.createdAt || ''),
+  };
+};
+
+export const insertCustomerNotice = (notice) => {
+  const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+  const id = String(notice.id || 'ntc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+  db.prepare(`
+    INSERT INTO customer_notices (
+      id, targetUserUid, targetUsername, senderAdmin, title, message,
+      eventType, isRead, readAt, createdAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    String(notice.targetUserUid),
+    String(notice.targetUsername || ''),
+    String(notice.senderAdmin || 'Admin'),
+    String(notice.title || ''),
+    String(notice.message || ''),
+    String(notice.eventType || 'message'),
+    notice.isRead ? 1 : 0,
+    notice.readAt || null,
+    notice.createdAt || nowStr
+  );
+  const row = db.prepare('SELECT * FROM customer_notices WHERE id = ?').get(id);
+  return rowToCustomerNotice(row);
+};
+
+export const getCustomerNotices = ({ userUid, unreadOnly } = {}) => {
+  if (userUid && unreadOnly) {
+    return db
+      .prepare(
+        'SELECT * FROM customer_notices WHERE targetUserUid = ? AND isRead = 0 ORDER BY createdAt DESC, rowid DESC'
+      )
+      .all(String(userUid))
+      .map(rowToCustomerNotice);
+  }
+  if (userUid) {
+    return db
+      .prepare('SELECT * FROM customer_notices WHERE targetUserUid = ? ORDER BY createdAt DESC, rowid DESC')
+      .all(String(userUid))
+      .map(rowToCustomerNotice);
+  }
+  return db
+    .prepare('SELECT * FROM customer_notices ORDER BY createdAt DESC, rowid DESC')
+    .all()
+    .map(rowToCustomerNotice);
+};
+
+export const markCustomerNoticesRead = ({ userUid, noticeIds } = {}) => {
+  const cleanUid = String(userUid || '').trim();
+  if (!cleanUid) return 0;
+  const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+  if (Array.isArray(noticeIds) && noticeIds.length > 0) {
+    const cleanIds = noticeIds.map((id) => String(id).trim()).filter(Boolean);
+    if (cleanIds.length === 0) return 0;
+    const placeholders = cleanIds.map(() => '?').join(', ');
+    const info = db
+      .prepare(
+        `UPDATE customer_notices SET isRead = 1, readAt = ? WHERE targetUserUid = ? AND id IN (${placeholders})`
+      )
+      .run(nowStr, cleanUid, ...cleanIds);
+    return info.changes || 0;
+  }
+  const info = db
+    .prepare('UPDATE customer_notices SET isRead = 1, readAt = ? WHERE targetUserUid = ? AND isRead = 0')
+    .run(nowStr, cleanUid);
+  return info.changes || 0;
+};
+
+export const deleteCustomerNotice = (id) => {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return false;
+  const info = db.prepare('DELETE FROM customer_notices WHERE id = ?').run(cleanId);
+  return (info.changes || 0) > 0;
+};
+
 export const runTransaction = (fn) => db.transaction(fn)();
 
 /**
@@ -1173,8 +1360,9 @@ export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [], see
   const legacyMonitoring = readLegacyJson('persistent_monitoring.json');
 
   const tx = db.transaction(() => {
+    const deletedUids = getDeletedUserUids();
     for (const u of [...legacyUsers, ...seededMembers]) {
-      if (u && u.uid && u.username) {
+      if (u && u.uid && u.username && !deletedUids.has(String(u.uid))) {
         stmtInsertIgnoreUser.run(userToParams(u));
       }
     }
@@ -1207,6 +1395,15 @@ export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [], see
         stmtInsertIgnoreWithdrawal.run(withdrawalToParams(w));
       }
     }
+
+    db.prepare(`
+      UPDATE withdrawals
+      SET feePercent = 5,
+          feeAmount = ROUND(amount * 0.05, 4),
+          netAmount = ROUND(amount * 0.95, 4)
+      WHERE id IN ('wd_201', 'wd_202', 'wd_203', 'wd_204', 'wd_205')
+        AND feePercent = 15
+    `).run();
 
     const existingOrderCount = db.prepare('SELECT COUNT(*) AS cnt FROM orders').get().cnt;
     if (existingOrderCount === 0) {

@@ -252,7 +252,7 @@ export const WalletManagementPage: React.FC<Props> = ({ onBack }) => {
         {isEditing && (
           <form onSubmit={handleSubmit} className="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-2xs divide-y divide-slate-100 space-y-4">
             <h2 className="font-bold text-[#000000] text-sm pb-1">
-              Add E-Wallet
+              {hasBoundWallet ? 'Change E-Wallet' : 'Add E-Wallet'}
             </h2>
 
             {error && (

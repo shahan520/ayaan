@@ -82,6 +82,7 @@ export interface User {
   taxAmountPaid?: number;
   workPermission?: boolean; // Admin granted work permission (new users locked until approved)
   isDemoAccount?: boolean; // Admin issued demo account
+  isAgentAccount?: boolean; // Admin issued agent account
   demoWalletAddress?: string; // TRC-20 wallet assigned from Demo Pool
   cycleStartBalance?: number; // Starting balance when commencing the current work cycle (e.g. 30-40 USDT for Cycle #2)
 }
@@ -130,9 +131,9 @@ export interface WithdrawalRecord {
   userUid: string;
   username: string;
   amount: number; // Requested gross amount
-  feePercent?: number; // 15% mandatory fee
-  feeAmount?: number; // e.g. amount * 0.15
-  netAmount?: number; // e.g. amount * 0.85 (actual payout)
+  feePercent?: number; // 5% mandatory fee
+  feeAmount?: number; // e.g. amount * 0.05
+  netAmount?: number; // e.g. amount * 0.95 (actual payout)
   currency: 'USDT';
   protocol: 'TRC-20';
   walletAddress: string;
@@ -207,11 +208,14 @@ export interface AuditLog {
     | 'CLEAR_USER_TAX'
     | 'UPDATE_SYSTEM_WALLET'
     | 'CREATE_DEMO_ACCOUNT'
+    | 'CREATE_AGENT_ACCOUNT'
+    | 'SEND_CUSTOMER_NOTICE'
     | 'GRANT_WORK_PERMISSION'
     | 'REVOKE_WORK_PERMISSION'
     | 'RESET_USER_WALLET'
     | 'UPDATE_USER_WALLET'
     | 'RECOVER_USER_STATE'
+    | 'DELETE_USER'
     | 'ADMIN_LOGIN_SUCCESS'
     | 'ADMIN_LOGOUT';
   details: string;
@@ -269,5 +273,57 @@ export interface UserMonitoringRecord {
   lastCopiedTrc20Address: string | null;
   copyCount: number;
   activePlatform?: string | null;
+}
+
+export type CustomerNoticeEventType = 'message' | 'event' | 'inactivity_reminder' | 'notice';
+
+export interface CustomerNotice {
+  id: string;
+  targetUserUid: string;
+  targetUsername: string;
+  senderAdmin: string;
+  title: string;
+  message: string;
+  eventType: CustomerNoticeEventType;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface AgentReferredCustomerDetail {
+  id: string;
+  uid: string;
+  username: string;
+  status: 'active' | 'frozen';
+  balance: number;
+  frozenBalance: number;
+  totalDeposit: number;
+  approvedDepositTotal: number;
+  approvedDepositCount: number;
+  pendingDepositTotal: number;
+  pendingDepositCount: number;
+  totalWithdrawal: number;
+  vipLevel: number;
+  isVipAccount: boolean;
+  workPermission: boolean;
+  currentCycleTasks: number;
+  cycleNumber: number;
+  walletAddress: string | null;
+  createdAt: string;
+  deposits: DepositRecord[];
+}
+
+export interface AgentReferralDetails {
+  agent: User;
+  summary: {
+    totalReferredAccounts: number;
+    activeAccounts: number;
+    frozenAccounts: number;
+    totalDepositedAcrossAll: number;
+    totalApprovedDeposits: number;
+    totalCurrentBalance: number;
+    totalWithdrawals: number;
+  };
+  customers: AgentReferredCustomerDetail[];
 }
 
