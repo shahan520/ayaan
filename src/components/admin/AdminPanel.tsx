@@ -2825,8 +2825,8 @@ export const AdminPanel: React.FC = () => {
                       description: `Are you sure you want to ${adjustType === 'credit' ? `credit +${amt.toFixed(2)}` : adjustType === 'debit' ? `debit -${amt.toFixed(2)}` : `set balance to ${amt.toFixed(2)}`} USDT for ${balanceModalUser.username} (UID: ${balanceModalUser.uid})? Click Confirm to proceed.`,
                       confirmLabel: 'Confirm Adjustment',
                       variant: adjustType === 'debit' ? 'danger' : 'warning',
-                      onConfirm: () => {
-                        const res = adjustUserBalance(balanceModalUser.id, amt, adjustType, reason);
+                      onConfirm: async () => {
+                        const res = await adjustUserBalance(balanceModalUser.id, amt, adjustType, reason);
                         notify(res);
                         if (res.success) setBalanceModalUser(null);
                       },

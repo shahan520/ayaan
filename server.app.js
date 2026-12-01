@@ -1690,41 +1690,73 @@ app.post('/api/admin/recalculate-balance', (req, res) => {
 
 /**
  * POST /api/admin/adjust-balance
- * Explicitly sets or adjusts a user's balance
+ * Explicitly sets or adjusts a user's balance atomically in SQLite (single-application)
  */
 app.post('/api/admin/adjust-balance', (req, res) => {
   try {
-    const { userUid, userId, username, newBalance, mode = 'set', amount = 0 } = req.body;
+    const { userUid, userId, username, newBalance, mode = 'set', amount = 0 } = req.body || {};
     if (!userUid && !userId && !username) {
       return res.status(400).json({ success: false, message: 'User identifier is required.' });
     }
 
-    const u = findUserByIdentifier({ uid: userUid, id: userId, username });
-    if (!u) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
+    const cleanMode = String(mode || 'set').trim().toLowerCase();
+    if (!['credit', 'debit', 'set'].includes(cleanMode)) {
+      return res.status(400).json({ success: false, message: 'Invalid balance adjustment mode.' });
     }
 
-    let finalBal = u.balance || 0;
-    if (mode === 'set' && typeof newBalance === 'number') {
-      finalBal = Number(newBalance.toFixed(4));
-    } else if (mode === 'credit') {
-      finalBal = Number(((u.balance || 0) + Number(amount)).toFixed(4));
-    } else if (mode === 'debit') {
-      finalBal = Number(Math.max(0, (u.balance || 0) - Number(amount)).toFixed(4));
+    const numAmount = Number(amount);
+    const rawSetTarget = typeof newBalance === 'number' ? newBalance : Number(newBalance ?? amount);
+
+    if (cleanMode === 'set') {
+      if (!Number.isFinite(rawSetTarget) || rawSetTarget < 0) {
+        return res.status(400).json({ success: false, message: 'Please enter a valid non-negative balance.' });
+      }
+    } else {
+      if (!Number.isFinite(numAmount) || numAmount <= 0) {
+        return res.status(400).json({ success: false, message: 'Please enter a valid positive adjustment amount.' });
+      }
     }
 
-    let vip = u.vipLevel || 0;
-    if (finalBal >= 899) vip = Math.max(vip, 3);
-    else if (finalBal >= 499) vip = Math.max(vip, 2);
-    else if (finalBal >= 20) vip = Math.max(vip, 1);
+    const txResult = runTransaction(() => {
+      const u = findUserByIdentifier({ uid: userUid, id: userId, username });
+      if (!u) {
+        return { httpStatus: 404, body: { success: false, message: 'User not found.' } };
+      }
 
-    const updated = updateUserFields({ uid: u.uid }, { balance: finalBal, vipLevel: vip });
+      const currentBal = Number(u.balance || 0);
+      let finalBal = currentBal;
 
-    return res.json({
-      success: true,
-      message: `User ${u.username} balance updated to ${finalBal.toFixed(2)} USDT`,
-      user: updated,
+      if (cleanMode === 'set') {
+        finalBal = Number(Math.max(0, rawSetTarget).toFixed(4));
+      } else if (cleanMode === 'credit') {
+        finalBal = Number((currentBal + numAmount).toFixed(4));
+      } else if (cleanMode === 'debit') {
+        if (currentBal + 0.0001 < numAmount) {
+          return {
+            httpStatus: 400,
+            body: { success: false, message: 'User balance is insufficient for this debit.' },
+          };
+        }
+        finalBal = Number(Math.max(0, currentBal - numAmount).toFixed(4));
+      }
+
+      let vip = u.vipLevel || 0;
+      if (finalBal >= 899) vip = Math.max(vip, 3);
+      else if (finalBal >= 499) vip = Math.max(vip, 2);
+      else if (finalBal >= 20) vip = Math.max(vip, 1);
+
+      const updated = updateUserFields({ uid: u.uid }, { balance: finalBal, vipLevel: vip });
+      return {
+        httpStatus: 200,
+        body: {
+          success: true,
+          message: `User ${u.username} balance updated to ${finalBal.toFixed(2)} USDT`,
+          user: updated,
+        },
+      };
     });
+
+    return res.status(txResult.httpStatus).json(txResult.body);
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Failed to adjust balance: ' + err.message });
   }

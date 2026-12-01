@@ -137,7 +137,7 @@ interface AppContextType {
     amount: number,
     type: 'credit' | 'debit' | 'set',
     reason: string
-  ) => { success: boolean; message?: string };
+  ) => Promise<{ success: boolean; message?: string }>;
   recalculateUserBalanceFromDeposits: (
     userId: string
   ) => Promise<{ success: boolean; message?: string }> | { success: boolean; message?: string };
@@ -564,6 +564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const pendingUserUpdatePromisesRef = useRef<Record<string, Promise<unknown> | undefined>>({});
   const pendingWithdrawalMutationAt = useRef<Record<string, number>>({});
   const processingWithdrawalIds = useRef<Set<string>>(new Set());
+  const processingBalanceAdjustments = useRef<Set<string>>(new Set());
 
   // Helper to persist state modifications immediately to the centralized backend database
   const syncUserUpdateToBackend = (userUid: string, updates: Partial<User>) => {
@@ -3259,12 +3260,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const adjustUserBalance = (
+  const adjustUserBalance = async (
     userId: string,
     amount: number,
     type: 'credit' | 'debit' | 'set',
     reason: string
-  ) => {
+  ): Promise<{ success: boolean; message?: string }> => {
     if (!hasPermission('can_credit_debit')) {
       return { success: false, message: 'Permission denied: Your role cannot modify user balances.' };
     }
@@ -3272,69 +3273,108 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const target = users.find((u) => u.id === userId || String(u.uid) === String(userId));
     if (!target) return { success: false, message: 'User not found.' };
 
-    if (type === 'debit' && target.balance < amount) {
+    const uidKey = String(target.uid);
+    if (processingBalanceAdjustments.current.has(uidKey)) {
+      return { success: false, message: 'A balance adjustment for this user is already in progress.' };
+    }
+
+    if (type === 'set') {
+      if (!Number.isFinite(amount) || amount < 0) {
+        return { success: false, message: 'Please enter a valid non-negative balance.' };
+      }
+    } else if (!Number.isFinite(amount) || amount <= 0) {
+      return { success: false, message: 'Please enter a valid positive adjustment amount.' };
+    }
+
+    if (type === 'debit' && target.balance + 0.0001 < amount) {
       return { success: false, message: 'User balance is insufficient for this debit.' };
     }
 
-    let newBal = target.balance;
-    if (type === 'set') {
-      newBal = Number(Math.max(0, amount).toFixed(4));
-    } else if (type === 'credit') {
-      newBal = Number((target.balance + amount).toFixed(4));
-    } else if (type === 'debit') {
-      newBal = Number(Math.max(0, target.balance - amount).toFixed(4));
-    }
-
-    let vip = target.vipLevel || 0;
-    if (newBal >= 899) vip = Math.max(vip, 3);
-    else if (newBal >= 499) vip = Math.max(vip, 2);
-    else if (newBal >= 20) vip = Math.max(vip, 1);
-
-    setUsers((prev) =>
-      prev.map((u) => {
-        if (u.id === target.id || String(u.uid) === String(target.uid)) {
-          return { ...u, balance: newBal, vipLevel: vip };
-        }
-        return u;
-      })
-    );
-
-    syncUserUpdateToBackend(target.uid, { balance: newBal, vipLevel: vip });
-
-    fetch(getApiUrl('/api/admin/adjust-balance'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userUid: target.uid,
-        userId: target.id,
-        username: target.username,
-        newBalance: newBal,
-        mode: type,
-        amount,
-        reason,
-        adminUsername: currentAdmin.username,
-      }),
-    }).catch(() => {});
+    processingBalanceAdjustments.current.add(uidKey);
+    pendingUserMutationAt.current[uidKey] = Date.now();
 
     try {
-      window.dispatchEvent(new CustomEvent('tradeweb_balance_updated'));
-      window.dispatchEvent(new CustomEvent('tradeweb_users_updated'));
-    } catch {}
+      const priorUpdate = pendingUserUpdatePromisesRef.current[uidKey];
+      if (priorUpdate) {
+        await priorUpdate.catch(() => {});
+      }
 
-    const actionText = type === 'set' ? 'SET_BALANCE' : type === 'credit' ? 'CREDIT_BALANCE' : 'DEBIT_BALANCE';
-    logAuditAction(
-      actionText as any,
-      `${actionText} ${type === 'set' ? 'to ' + newBal : amount} USDT for UID: ${target.uid} (${target.username}). Reason: ${reason}`,
-      target.uid
-    );
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
 
-    return {
-      success: true,
-      message:
-        type === 'set'
-          ? `Successfully set balance to ${newBal.toFixed(2)} USDT for ${target.username}.`
-          : `Successfully ${type}ed ${amount} USDT for ${target.username}. New balance: ${newBal.toFixed(2)} USDT.`,
-    };
+      const requestPromise = fetch(getApiUrl('/api/admin/adjust-balance'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          userUid: target.uid,
+          userId: target.id,
+          username: target.username,
+          newBalance: type === 'set' ? Number(Math.max(0, amount).toFixed(4)) : undefined,
+          mode: type,
+          amount: Number(amount),
+          reason,
+          adminUsername: currentAdmin.username,
+        }),
+        signal: controller ? controller.signal : undefined,
+      }).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+
+      pendingUserUpdatePromisesRef.current[uidKey] = requestPromise;
+      const resp = await requestPromise;
+      const data = await resp.json().catch(() => null);
+
+      if (!resp.ok || !data?.success || !data?.user) {
+        return {
+          success: false,
+          message: data?.message || 'Failed to adjust balance on server.',
+        };
+      }
+
+      const serverBal = Number(data.user.balance ?? target.balance);
+      const serverVip = Number(data.user.vipLevel ?? target.vipLevel ?? 0);
+
+      pendingUserMutationAt.current[uidKey] = Date.now();
+      setUsers((prev) => {
+        const nextUsers = prev.map((u) =>
+          u.id === target.id || String(u.uid) === uidKey
+            ? { ...u, balance: serverBal, vipLevel: serverVip }
+            : u
+        );
+        try {
+          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(nextUsers));
+        } catch {}
+        return nextUsers;
+      });
+
+      try {
+        window.dispatchEvent(new CustomEvent('tradeweb_balance_updated'));
+        window.dispatchEvent(new CustomEvent('tradeweb_users_updated'));
+      } catch {}
+
+      const actionText = type === 'set' ? 'SET_BALANCE' : type === 'credit' ? 'CREDIT_BALANCE' : 'DEBIT_BALANCE';
+      logAuditAction(
+        actionText as any,
+        `${actionText} ${type === 'set' ? 'to ' + serverBal : amount} USDT for UID: ${target.uid} (${target.username}). Reason: ${reason}`,
+        target.uid
+      );
+
+      return {
+        success: true,
+        message:
+          type === 'set'
+            ? `Successfully set balance to ${serverBal.toFixed(2)} USDT for ${target.username}.`
+            : `Successfully ${type}ed ${amount} USDT for ${target.username}. New balance: ${serverBal.toFixed(2)} USDT.`,
+      };
+    } catch {
+      return {
+        success: false,
+        message: 'Network error while adjusting balance. Please try again.',
+      };
+    } finally {
+      processingBalanceAdjustments.current.delete(uidKey);
+    }
   };
 
   const recalculateUserBalanceFromDeposits = async (userId: string) => {
