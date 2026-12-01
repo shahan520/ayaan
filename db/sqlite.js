@@ -1434,8 +1434,21 @@ export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [], see
       }
     }
 
-    for (const d of [...legacyDeposits, ...seededDeposits]) {
-      if (d && d.id) {
+    const MOCK_SEEDED_DEPOSIT_IDS = [
+      'dep_101',
+      'dep_102',
+      'dep_103',
+      'dep_104',
+      'dep_105',
+      'dep_106',
+      'dep_107',
+      'dep_108',
+      'dep_109',
+    ];
+    const mockDepositIdSet = new Set(MOCK_SEEDED_DEPOSIT_IDS);
+
+    for (const d of legacyDeposits) {
+      if (d && d.id && !mockDepositIdSet.has(String(d.id))) {
         stmtInsertIgnoreDeposit.run({
           id: String(d.id),
           userId: d.userId || '',
@@ -1455,6 +1468,21 @@ export const bootstrapDatabase = ({ seededMembers = [], seededDeposits = [], see
           rejectionReason: d.rejectionReason || null,
         });
       }
+    }
+
+    const purgedRow = db
+      .prepare('SELECT valueJson FROM app_settings WHERE key = ?')
+      .get('mock_deposits_purged_v1');
+    if (!purgedRow) {
+      const placeholders = MOCK_SEEDED_DEPOSIT_IDS.map(() => '?').join(', ');
+      db.prepare(`DELETE FROM deposits WHERE id IN (${placeholders})`).run(...MOCK_SEEDED_DEPOSIT_IDS);
+      db.prepare(`
+        INSERT INTO app_settings (key, valueJson, updatedAt)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          valueJson = excluded.valueJson,
+          updatedAt = excluded.updatedAt
+      `).run('mock_deposits_purged_v1', 'true', new Date().toISOString());
     }
 
     for (const w of seededWithdrawals) {

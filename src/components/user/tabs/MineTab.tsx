@@ -6,6 +6,7 @@ import {
   CreditCard,
   FileText,
   Globe,
+  Lock,
   LogOut,
   MessageCircle,
   Search,
@@ -20,6 +21,7 @@ import React, { useRef, useState } from 'react';
 import { useApp } from '../../../context/AppContext';
 import { normalizeLanguageCode, SUPPORTED_LANGUAGES } from '../../../utils/i18n';
 import { CountryFlag, getCountryCodeFromLocale } from '../../common/CountryFlag';
+import { SetWithdrawalPasswordModal } from '../subpages/SetWithdrawalPasswordModal';
 
 interface Props {
   onNavigate: (page: string) => void;
@@ -32,8 +34,12 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showLanguageModal, setShowLanguageModal] = useState(false);
+  const [showWithdrawalPasswordModal, setShowWithdrawalPasswordModal] = useState(false);
   const [languageSearch, setLanguageSearch] = useState('');
   const [toastMsg, setToastMsg] = useState<{ text: string; countryCode?: string } | null>(null);
+  const isDemoAccount = Boolean(
+    currentUser && (currentUser.isDemoAccount === true || currentUser.referredBy === 'ADMIN_DEMO')
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -428,6 +434,24 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
                 </span>
               </button>
 
+              {/* Demo Account Independent Withdrawal Password Setting */}
+              {isDemoAccount && (
+                <button
+                  type="button"
+                  onClick={() => setShowWithdrawalPasswordModal(true)}
+                  className="w-full p-3 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center justify-between text-left transition-colors cursor-pointer group gap-2"
+                >
+                  <span className="text-slate-800 font-semibold flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Withdrawal Password</span>
+                  </span>
+                  <span className="text-slate-500 font-medium text-xs flex items-center gap-1 group-hover:text-slate-800">
+                    <span>{currentUser?.withdrawalPassword ? 'Change PIN' : 'Set PIN'}</span>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </span>
+                </button>
+              )}
+
               {/* App Version row */}
               <div className="p-3 bg-slate-50 rounded-xl flex items-center justify-between">
                 <span className="text-slate-800 font-semibold">{t('appVersion')}</span>
@@ -541,6 +565,18 @@ export const MineTab: React.FC<Props> = ({ onNavigate, onOpenAuth }) => {
           </div>
         </div>
       )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* 4. DEMO WITHDRAWAL PASSWORD MODAL (Independent of Login Pass) */}
+      {/* ------------------------------------------------------------- */}
+      <SetWithdrawalPasswordModal
+        isOpen={showWithdrawalPasswordModal}
+        onClose={() => setShowWithdrawalPasswordModal(false)}
+        onSuccess={() => {
+          setToastMsg({ text: 'Withdrawal password updated!' });
+          setTimeout(() => setToastMsg(null), 2500);
+        }}
+      />
     </div>
   );
 };

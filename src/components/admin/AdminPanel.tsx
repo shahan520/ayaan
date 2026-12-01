@@ -195,9 +195,11 @@ export const AdminPanel: React.FC = () => {
   const [showDemoModal, setShowDemoModal] = useState(false);
   const [demoUsername, setDemoUsername] = useState('');
   const [demoPassword, setDemoPassword] = useState('123456');
+  const [demoWithdrawalPassword, setDemoWithdrawalPassword] = useState('654321');
   const [demoBalance, setDemoBalance] = useState('300');
   const [demoSelectedAddress, setDemoSelectedAddress] = useState<string>(DEMO_TRC20_ADDRESS_POOL[0]);
   const [demoWorkPermission, setDemoWorkPermission] = useState(false);
+  const [isCreatingDemo, setIsCreatingDemo] = useState(false);
   const [createdDemoUser, setCreatedDemoUser] = useState<User | null>(null);
 
   // Agent Account Creation & Referral Details State
@@ -1115,6 +1117,7 @@ export const AdminPanel: React.FC = () => {
                     onClick={() => {
                       setDemoUsername(`demo_${Math.random().toString(36).substring(2, 7)}`);
                       setDemoPassword('123456');
+                      setDemoWithdrawalPassword('654321');
                       setDemoBalance('500');
                       setDemoSelectedAddress(DEMO_TRC20_ADDRESS_POOL[0]);
                       setDemoWorkPermission(true);
@@ -3717,23 +3720,24 @@ export const AdminPanel: React.FC = () => {
 
             {/* Form Fields */}
             <div className="space-y-3 text-xs">
-              {/* Username & Password Grid */}
+              {/* Username & Passwords Grid */}
+              <div>
+                <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                  Demo Username
+                </label>
+                <input
+                  type="text"
+                  value={demoUsername}
+                  onChange={(e) => setDemoUsername(e.target.value)}
+                  placeholder="e.g. demo_trader1"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-medium focus:outline-hidden focus:ring-1 focus:ring-cyan-500"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[11px] text-slate-300 font-semibold block mb-1">
-                    Demo Username
-                  </label>
-                  <input
-                    type="text"
-                    value={demoUsername}
-                    onChange={(e) => setDemoUsername(e.target.value)}
-                    placeholder="e.g. demo_trader1"
-                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-medium focus:outline-hidden focus:ring-1 focus:ring-cyan-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-slate-300 font-semibold block mb-1">
-                    Initial Password
+                    Initial Login Password
                   </label>
                   <input
                     type="text"
@@ -3742,6 +3746,26 @@ export const AdminPanel: React.FC = () => {
                     placeholder="123456"
                     className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-medium focus:outline-hidden focus:ring-1 focus:ring-cyan-500"
                   />
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    Used only for signing in
+                  </span>
+                </div>
+                <div>
+                  <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                    Initial Withdrawal Password
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={demoWithdrawalPassword}
+                    onChange={(e) => setDemoWithdrawalPassword(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="654321"
+                    className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-amber-300 font-mono font-bold focus:outline-hidden focus:ring-1 focus:ring-cyan-500"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    Separate 6-digit PIN for withdrawals
+                  </span>
                 </div>
               </div>
 
@@ -3886,32 +3910,49 @@ export const AdminPanel: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => {
+                disabled={isCreatingDemo}
+                onClick={async () => {
                   const bal = parseFloat(demoBalance);
+                  const cleanLoginPass = demoPassword.trim() || '123456';
+                  const cleanWithdrawPass = demoWithdrawalPassword.trim() || '654321';
                   if (!demoUsername.trim()) {
                     notify({ success: false, message: 'Please provide a username for the demo account.' });
+                    return;
+                  }
+                  if (cleanLoginPass.length < 4) {
+                    notify({ success: false, message: 'Initial Login Password must be at least 4 characters.' });
+                    return;
+                  }
+                  if (!/^\d{6}$/.test(cleanWithdrawPass)) {
+                    notify({ success: false, message: 'Initial Withdrawal Password must be exactly 6 numeric digits.' });
                     return;
                   }
                   if (isNaN(bal) || bal < 0) {
                     notify({ success: false, message: 'Please enter a valid starting balance.' });
                     return;
                   }
-                  const res = createDemoAccount({
-                    username: demoUsername.trim(),
-                    password: demoPassword.trim() || '123456',
-                    initialBalance: bal,
-                    demoWalletAddress: demoSelectedAddress,
-                    workPermission: demoWorkPermission,
-                  });
-                  notify(res);
-                  if (res.success && res.user) {
-                    setShowDemoModal(false);
-                    setCreatedDemoUser(res.user);
+                  setIsCreatingDemo(true);
+                  try {
+                    const res = await createDemoAccount({
+                      username: demoUsername.trim(),
+                      password: cleanLoginPass,
+                      withdrawalPassword: cleanWithdrawPass,
+                      initialBalance: bal,
+                      demoWalletAddress: demoSelectedAddress,
+                      workPermission: demoWorkPermission,
+                    });
+                    notify(res);
+                    if (res.success && res.user) {
+                      setShowDemoModal(false);
+                      setCreatedDemoUser(res.user);
+                    }
+                  } finally {
+                    setIsCreatingDemo(false);
                   }
                 }}
-                className="flex-1 py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold rounded-lg text-xs transition-all shadow-md cursor-pointer"
+                className="flex-1 py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-60 text-white font-bold rounded-lg text-xs transition-all shadow-md cursor-pointer"
               >
-                Issue Demo Account
+                {isCreatingDemo ? 'Issuing...' : 'Issue Demo Account'}
               </button>
             </div>
           </div>
@@ -3940,8 +3981,12 @@ export const AdminPanel: React.FC = () => {
                 <span className="font-bold text-white">{createdDemoUser.username}</span>
               </div>
               <div className="flex justify-between items-center py-1 border-b border-slate-800">
-                <span className="text-slate-400">Password:</span>
+                <span className="text-slate-400">Login Password:</span>
                 <span className="font-mono font-bold text-cyan-400">{createdDemoUser.password}</span>
+              </div>
+              <div className="flex justify-between items-center py-1 border-b border-slate-800">
+                <span className="text-slate-400">Withdrawal Password:</span>
+                <span className="font-mono font-bold text-amber-400">{createdDemoUser.withdrawalPassword || '654321'}</span>
               </div>
               <div className="flex justify-between items-center py-1 border-b border-slate-800">
                 <span className="text-slate-400">Assigned UID:</span>

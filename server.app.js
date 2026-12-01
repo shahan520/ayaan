@@ -175,139 +175,7 @@ const SEEDED_MEMBERS = [
   { uid: '998811', username: 'Whale_Investor50k', password: 'password123', inviteCode: '998811', referredBy: 'SYS888', balance: 58500.0, totalDeposit: 58500.0, totalWithdrawal: 0.0, vipLevel: 3, status: 'active', workPermission: true, cycleApprovedByAdmin: true },
 ];
 
-const SEEDED_DEPOSITS = [
-  {
-    id: 'dep_101',
-    userId: 'user_1',
-    userUid: '925886',
-    username: 'Hanif8989',
-    amount: 100.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: 'f8d3b4e6a1c872990deab5512b9308cc4b1f618a5996611f7c0062bca90823c1',
-    status: 'approved',
-    createdAt: '2026-02-11 10:20:15',
-    reviewedAt: '2026-02-11 10:24:00',
-    reviewedBy: 'sub_finance',
-  },
-  {
-    id: 'dep_102',
-    userId: 'user_1',
-    userUid: '925886',
-    username: 'Hanif8989',
-    amount: 350.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: '2c5e7b899a01fd45a6c0e812d431f0ba679b32e185f29910a34bcf921d78ea94',
-    status: 'approved',
-    createdAt: '2026-02-12 14:05:30',
-    reviewedAt: '2026-02-12 14:09:12',
-    reviewedBy: 'admin',
-  },
-  {
-    id: 'dep_103',
-    userId: 'user_2',
-    userUid: '418290',
-    username: 'Elena_Crypto',
-    amount: 950.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: '99a4c11876b5de3301fae2984bb3009712cf5a6d9018e47265ba189cd2007f31',
-    status: 'approved',
-    createdAt: '2026-02-14 11:45:00',
-    reviewedAt: '2026-02-14 11:48:30',
-    reviewedBy: 'sub_finance',
-  },
-  {
-    id: 'dep_104',
-    userId: 'user_1',
-    userUid: '925886',
-    username: 'Hanif8989',
-    amount: 200.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: 'e49987aa12c09d5600b39f1165aae044199c80dfa3172089ba85cd55419077de',
-    status: 'pending',
-    createdAt: '2026-02-21 02:45:10',
-  },
-  {
-    id: 'dep_105',
-    userId: 'user_4',
-    userUid: '772109',
-    username: 'Newbie_VIP0',
-    amount: 50.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: '71acdd99201f9450abce614399b1a0942e48fa1119572630048ba8123dfac095',
-    status: 'pending',
-    createdAt: '2026-02-21 03:10:44',
-  },
-  {
-    id: 'dep_106',
-    userId: 'user_3',
-    userUid: '637184',
-    username: 'Marcus_T',
-    amount: 320.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: '3c89f1a0e1b23908ac447e9112b0561aa4f58c70129bcfe34591028374a6b291',
-    status: 'approved',
-    createdAt: '2026-02-16 16:30:00',
-    reviewedAt: '2026-02-16 16:35:00',
-    reviewedBy: 'sub_finance',
-  },
-  {
-    id: 'dep_107',
-    userId: 'user_l2_1',
-    userUid: '529104',
-    username: 'Lucas_Defi',
-    amount: 640.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: '5d1209e84b76a01298c4fe713a2908f51cb7e40918a2456bc9013847291a084c',
-    status: 'approved',
-    createdAt: '2026-02-17 15:30:00',
-    reviewedAt: '2026-02-17 15:35:00',
-    reviewedBy: 'admin',
-  },
-  {
-    id: 'dep_108',
-    userId: 'user_l2_2',
-    userUid: '738192',
-    username: 'Amina_K',
-    amount: 180.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: '7e2319f09a87b1234c56e78901f23456789a0b1c2d3e4f5a6b7c8d9e0f1a2b3c',
-    status: 'approved',
-    createdAt: '2026-02-18 10:45:00',
-    reviewedAt: '2026-02-18 10:50:00',
-    reviewedBy: 'sub_finance',
-  },
-  {
-    id: 'dep_109',
-    userId: 'user_l3_1',
-    userUid: '849201',
-    username: 'David_Pro',
-    amount: 250.0,
-    currency: 'USDT',
-    protocol: 'TRC-20',
-    depositAddress: 'TC14p55R17Neg8Qmom6dj1GmaK1vo2Mpg5',
-    txid: '9f3420a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9',
-    status: 'approved',
-    createdAt: '2026-02-19 17:30:00',
-    reviewedAt: '2026-02-19 17:34:00',
-    reviewedBy: 'admin',
-  },
-];
+const SEEDED_DEPOSITS = [];
 
 const SEEDED_WITHDRAWALS = [
   {
@@ -1011,6 +879,123 @@ app.post('/api/users/agent', (req, res) => {
   } catch (error) {
     console.error('Create agent account error:', error);
     return res.status(500).json({ success: false, message: 'Server error creating agent account.' });
+  }
+});
+
+/**
+ * POST /api/users/demo
+ * Create a Demo account persisted in SQLite with separate Login Password and Withdrawal Password
+ */
+app.post('/api/users/demo', (req, res) => {
+  try {
+    const {
+      username,
+      password = '123456',
+      withdrawalPassword = '654321',
+      initialBalance = 300,
+      demoWalletAddress,
+      workPermission = false,
+    } = req.body || {};
+
+    const cleanUser = String(username || '').trim();
+    if (!cleanUser) {
+      return res.status(400).json({ success: false, message: 'Demo username is required.' });
+    }
+    if (cleanUser.length < 2 || cleanUser.length > 48) {
+      return res.status(400).json({ success: false, message: 'Demo username must be 2 to 48 characters.' });
+    }
+
+    const cleanLoginPass = String(password || '123456').trim();
+    if (cleanLoginPass.length < 4) {
+      return res.status(400).json({ success: false, message: 'Initial login password must be at least 4 characters.' });
+    }
+
+    const cleanWithdrawalPass = String(withdrawalPassword || '654321').trim();
+    if (!/^\d{6}$/.test(cleanWithdrawalPass)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Initial withdrawal password must be exactly 6 numeric digits.',
+      });
+    }
+
+    const existingUser = findUserByIdentifier({ username: cleanUser });
+    if (existingUser) {
+      return res.status(400).json({ success: false, message: 'This username is already taken. Please choose another.' });
+    }
+
+    const allUsers = getAllUsers();
+    const existingUids = new Set(allUsers.map((u) => String(u.uid)));
+    let uidCandidate = Math.floor(100000 + Math.random() * 900000).toString();
+    while (existingUids.has(uidCandidate)) {
+      uidCandidate = Math.floor(100000 + Math.random() * 900000).toString();
+    }
+
+    const balNum = Number(initialBalance);
+    const cleanBalance = Number.isFinite(balNum) && balNum >= 0 ? Number(balNum.toFixed(4)) : 300;
+    let vip = 1;
+    if (cleanBalance >= 899) vip = 3;
+    else if (cleanBalance >= 499) vip = 2;
+
+    const walletAddr = String(demoWalletAddress || 'TJ9r7z8X4kL1mN3pQ6vW9yB2aC5dE8fG1h').trim();
+    const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
+
+    const demoUser = {
+      id: 'user_demo_' + Date.now(),
+      uid: uidCandidate,
+      username: cleanUser,
+      password: cleanLoginPass,
+      withdrawalPassword: cleanWithdrawalPass,
+      inviteCode: uidCandidate,
+      referredBy: 'ADMIN_DEMO',
+      balance: cleanBalance,
+      frozenBalance: 0,
+      totalDeposit: cleanBalance,
+      totalWithdrawal: 0,
+      vipLevel: vip,
+      status: 'active',
+      isDemoAccount: true,
+      isAgentAccount: false,
+      workPermission: Boolean(workPermission),
+      demoWalletAddress: walletAddr,
+      wallet: {
+        walletName: 'TRC-20 Demo Wallet',
+        protocol: 'TRC-20',
+        walletAddress: walletAddr,
+        accountName: cleanUser,
+        boundAt: nowStr,
+      },
+      avatarUrl: '/assets/aistudio/a3.f53cf407_cf3e68d0.png',
+      createdAt: nowStr,
+      todayOrdersCount: 0,
+      todayCompletedCount: 0,
+      todayCommission: 0,
+      yesterdayCommission: 0,
+      lastActiveDate: new Date().toISOString().substring(0, 10),
+      completedTasksCount: 0,
+      currentCycleTasks: 0,
+      cycleNumber: 1,
+      cycleApprovedByAdmin: Boolean(workPermission),
+      comboOrderStep: 9,
+      isVipAccount: false,
+      isLockedAccount: false,
+      customCombos: [],
+    };
+
+    const persisted = saveUser(demoUser);
+    return res.status(201).json({
+      success: true,
+      message: `Demo Account "${cleanUser}" (UID: ${uidCandidate}) created successfully!`,
+      user: persisted
+        ? {
+            ...persisted,
+            demoWalletAddress: walletAddr,
+            wallet: normalizeWallet(persisted.wallet),
+          }
+        : demoUser,
+    });
+  } catch (error) {
+    console.error('Create demo account error:', error);
+    return res.status(500).json({ success: false, message: 'Server error creating demo account.' });
   }
 });
 

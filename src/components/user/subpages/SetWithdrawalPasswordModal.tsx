@@ -1,5 +1,5 @@
 import { ArrowLeft, CheckCircle2, Lock } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../../context/AppContext';
 
 interface Props {
@@ -9,13 +9,26 @@ interface Props {
 }
 
 export const SetWithdrawalPasswordModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
-  const { setWithdrawalPassword } = useApp();
+  const { currentUser, setWithdrawalPassword } = useApp();
   const [pass1, setPass1] = useState('');
   const [pass2, setPass2] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
 
+  useEffect(() => {
+    if (isOpen) {
+      setPass1('');
+      setPass2('');
+      setError('');
+      setSuccess(false);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
+
+  const hasExistingWithdrawalPass = Boolean(
+    currentUser?.withdrawalPassword && String(currentUser.withdrawalPassword).trim().length > 0
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,19 +63,20 @@ export const SetWithdrawalPasswordModal: React.FC<Props> = ({ isOpen, onClose, o
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
       {/* Mobile container matching Screenshot_2026-06-07-12-44-20-13 */}
       <div className="w-full max-w-sm bg-gradient-to-b from-[#6b1e22] via-[#521316] to-[#3a0b0d] text-white rounded-2xl shadow-2xl overflow-hidden border border-red-900/50">
         {/* Top Header */}
         <div className="flex items-center px-4 py-3.5 border-b border-white/10">
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 -ml-1 text-white hover:text-red-200 transition-colors"
+            className="p-1 -ml-1 text-white hover:text-red-200 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
           <h2 className="flex-1 text-center font-semibold text-base pr-4">
-            Set withdrawal password
+            {hasExistingWithdrawalPass ? 'Change withdrawal password' : 'Set withdrawal password'}
           </h2>
         </div>
 
@@ -70,13 +84,13 @@ export const SetWithdrawalPasswordModal: React.FC<Props> = ({ isOpen, onClose, o
           {success ? (
             <div className="py-8 flex flex-col items-center justify-center text-center space-y-2">
               <CheckCircle2 className="w-12 h-12 text-emerald-400" />
-              <p className="font-medium text-white text-base">Withdrawal Password Set!</p>
-              <p className="text-xs text-white/70">You can now proceed with your withdrawal.</p>
+              <p className="font-medium text-white text-base">Withdrawal Password Updated!</p>
+              <p className="text-xs text-white/70">Your login password remains unchanged.</p>
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <p className="text-xs text-white/80 leading-relaxed font-medium">
-                For security of your funds, please set a secure 6-digit withdrawal PIN password.
+                For security of your funds, set a 6-digit withdrawal PIN (separate from your login password).
               </p>
 
               {error && (

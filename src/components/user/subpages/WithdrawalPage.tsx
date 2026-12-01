@@ -194,6 +194,9 @@ export const WithdrawalPage: React.FC<Props> = ({
 
     const res = setWithdrawalPassword(newPassword);
     if (res.success) {
+      setNewPassword('');
+      setConfirmPassword('');
+      setWithdrawalPasswordInput('');
       // b) If e-wallet not bound yet -> go directly to Add E-Wallet (Step 2)
       // c) Otherwise -> proceed to main withdrawal page (Step 4)
       if (!hasWallet) {
@@ -501,14 +504,14 @@ export const WithdrawalPage: React.FC<Props> = ({
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
           </button>
           <h1 className="flex-1 text-center font-bold text-slate-900 text-base pr-4">
-            Set Withdrawal Password
+            {hasWithdrawalPassword ? 'Change Withdrawal Password' : 'Set Withdrawal Password'}
           </h1>
         </div>
 
         <form onSubmit={handleSavePassword} className="p-4 md:p-8 flex-1 flex flex-col space-y-4 w-full">
           {/* Header Subtitle Text */}
           <p className="text-xs text-slate-600 leading-relaxed font-medium">
-            For your account's security, please set a withdrawal password before making any withdrawal.
+            For your account's security, set a 6-digit withdrawal PIN (separate from your login password).
           </p>
 
           {passwordError && (
@@ -854,7 +857,12 @@ export const WithdrawalPage: React.FC<Props> = ({
                 {!currentUser?.withdrawalPassword ? (
                   <button
                     type="button"
-                    onClick={() => setCurrentStep(3)}
+                    onClick={() => {
+                      setNewPassword('');
+                      setConfirmPassword('');
+                      setPasswordError('');
+                      setCurrentStep(3);
+                    }}
                     className="text-[11px] text-[#7a0a14] font-bold hover:underline cursor-pointer"
                   >
                     Click to Set Password
@@ -862,7 +870,12 @@ export const WithdrawalPage: React.FC<Props> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setCurrentStep(3)}
+                    onClick={() => {
+                      setNewPassword('');
+                      setConfirmPassword('');
+                      setPasswordError('');
+                      setCurrentStep(3);
+                    }}
                     className="text-[10px] text-emerald-800 font-bold bg-emerald-100 px-1.5 py-0.2 rounded hover:underline cursor-pointer"
                   >
                     Change Password

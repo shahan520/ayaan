@@ -177,10 +177,11 @@ interface AppContextType {
   createDemoAccount: (data: {
     username: string;
     password?: string;
+    withdrawalPassword?: string;
     initialBalance?: number;
     demoWalletAddress?: string;
     workPermission?: boolean;
-  }) => { success: boolean; message?: string; user?: User };
+  }) => Promise<{ success: boolean; message?: string; user?: User }>;
   createAgentAccount: (data: {
     username: string;
     password?: string;
@@ -361,14 +362,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [deposits, setDeposits] = useState<DepositRecord[]>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.DEPOSITS);
-    if (!saved) return INITIAL_DEPOSITS;
+    if (!saved) return [];
     try {
       const parsed = JSON.parse(saved) as DepositRecord[];
-      const existingIds = new Set(parsed.map((d) => d.id));
-      const missingInitial = INITIAL_DEPOSITS.filter((d) => !existingIds.has(d.id));
-      return [...parsed, ...missingInitial];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((d) => d && d.id && !/^dep_10[1-9]$/.test(String(d.id)));
     } catch {
-      return INITIAL_DEPOSITS;
+      return [];
     }
   });
 
@@ -562,6 +562,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Track timestamps and in-flight promises of local user/withdrawal mutations so polling or submitWithdrawal never races
   const pendingUserMutationAt = useRef<Record<string, number>>({});
   const pendingUserUpdatePromisesRef = useRef<Record<string, Promise<unknown> | undefined>>({});
+  const pendingDepositMutationAt = useRef<Record<string, number>>({});
   const pendingWithdrawalMutationAt = useRef<Record<string, number>>({});
   const processingWithdrawalIds = useRef<Set<string>>(new Set());
   const processingBalanceAdjustments = useRef<Set<string>>(new Set());
@@ -763,29 +764,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (depositsRes && depositsRes.success && Array.isArray(depositsRes.deposits)) {
           setDeposits((prev) => {
+            const nowMs = Date.now();
             const prevMap = new Map(prev.map((d) => [d.id, d]));
-            let hasChanges = false;
+            const remoteList = depositsRes.deposits as DepositRecord[];
+            const remoteIds = new Set(remoteList.map((d) => d.id));
+            const nextMap = new Map<string, DepositRecord>();
 
-            depositsRes.deposits.forEach((remDep: DepositRecord) => {
+            remoteList.forEach((remDep) => {
               const existing = prevMap.get(remDep.id);
-              if (!existing) {
-                prevMap.set(remDep.id, remDep);
-                hasChanges = true;
-              } else if (
-                existing.status !== remDep.status ||
-                existing.reviewedBy !== remDep.reviewedBy ||
-                existing.rejectionReason !== remDep.rejectionReason ||
-                existing.amount !== remDep.amount
-              ) {
-                prevMap.set(remDep.id, { ...existing, ...remDep });
-                hasChanges = true;
+              const lastMut = pendingDepositMutationAt.current[remDep.id] || 0;
+              if (existing && nowMs - lastMut < 8000) {
+                nextMap.set(remDep.id, existing);
+              } else {
+                nextMap.set(remDep.id, remDep);
               }
             });
 
-            if (hasChanges) {
-              const sorted = Array.from(prevMap.values()).sort((a, b) => {
-                return (b.createdAt || '').localeCompare(a.createdAt || '');
+            // Preserve only very recently submitted local items not yet reflected in poll
+            prev.forEach((localDep) => {
+              if (!remoteIds.has(localDep.id)) {
+                const lastMut = pendingDepositMutationAt.current[localDep.id] || 0;
+                if (nowMs - lastMut < 8000) {
+                  nextMap.set(localDep.id, localDep);
+                }
+              }
+            });
+
+            const sorted = Array.from(nextMap.values()).sort((a, b) =>
+              (b.createdAt || '').localeCompare(a.createdAt || '')
+            );
+
+            const hasChanges =
+              sorted.length !== prev.length ||
+              sorted.some((item, idx) => {
+                const old = prev[idx];
+                return (
+                  !old ||
+                  old.id !== item.id ||
+                  old.status !== item.status ||
+                  old.reviewedBy !== item.reviewedBy ||
+                  old.reviewedAt !== item.reviewedAt ||
+                  old.rejectionReason !== item.rejectionReason ||
+                  old.amount !== item.amount
+                );
               });
+
+            if (hasChanges) {
               try {
                 localStorage.setItem(STORAGE_KEYS.DEPOSITS, JSON.stringify(sorted));
               } catch {}
@@ -1392,7 +1416,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     syncUserUpdateToBackend(currentUser.uid, { withdrawalPassword: password });
     setUsers((prev) =>
-      prev.map((u) => (u.id === currentUser.id ? { ...u, withdrawalPassword: password } : u))
+      prev.map((u) =>
+        u.id === currentUser.id || String(u.uid) === String(currentUser.uid)
+          ? { ...u, withdrawalPassword: password }
+          : u
+      )
     );
     return { success: true, message: '6-digit withdrawal password set successfully!' };
   };
@@ -1521,6 +1549,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
     };
 
+    pendingDepositMutationAt.current[newDeposit.id] = Date.now();
     setDeposits((prev) => [newDeposit, ...prev]);
 
     // Send to centralized persistent backend store immediately
@@ -2793,6 +2822,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const effectiveUid = dep.userUid || targetUserSnapshot?.uid;
     const effectiveUserId = dep.userId || targetUserSnapshot?.id;
     const effectiveUsername = dep.username || targetUserSnapshot?.username;
+    pendingDepositMutationAt.current[depositId] = Date.now();
     if (effectiveUid) {
       pendingUserMutationAt.current[String(effectiveUid)] = Date.now();
     }
@@ -2983,6 +3013,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nowStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
     const reviewer = currentAdmin.username;
 
+    pendingDepositMutationAt.current[depositId] = Date.now();
     setDeposits((prev) =>
       prev.map((d) =>
         d.id === depositId
@@ -3892,13 +3923,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logAuditAction('UPDATE_SYSTEM_WALLET', 'Updated system TRC20 wallet configuration');
   };
 
-  const createDemoAccount = (data: {
+  const createDemoAccount = async (data: {
     username: string;
     password?: string;
+    withdrawalPassword?: string;
     initialBalance?: number;
     demoWalletAddress?: string;
     workPermission?: boolean;
-  }) => {
+  }): Promise<{ success: boolean; message?: string; user?: User }> => {
     if (!hasPermission('can_manage_users')) {
       return { success: false, message: 'Permission denied: Cannot create demo accounts.' };
     }
@@ -3910,76 +3942,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, message: 'This username is already taken. Please choose another.' };
     }
 
-    const newUid = generateUniqueUid();
+    const cleanLoginPassword = (data.password || '123456').trim();
+    if (cleanLoginPassword.length < 4) {
+      return { success: false, message: 'Initial login password must be at least 4 characters.' };
+    }
+
+    const cleanWithdrawalPassword = (data.withdrawalPassword || '654321').trim();
+    if (!/^\d{6}$/.test(cleanWithdrawalPassword)) {
+      return {
+        success: false,
+        message: 'Initial withdrawal password must be exactly 6 numeric digits.',
+      };
+    }
+
     const walletAddr = data.demoWalletAddress || DEMO_TRC20_ADDRESS_POOL[0];
     const initialBal =
       typeof data.initialBalance === 'number' && !isNaN(data.initialBalance)
         ? data.initialBalance
         : 300;
 
-    let vip = 1;
-    if (initialBal >= 899) vip = 3;
-    else if (initialBal >= 499) vip = 2;
-
-    const demoUser: User = {
-      id: 'user_demo_' + Date.now(),
-      uid: newUid,
-      username: cleanUser,
-      password: data.password || '123456',
-      withdrawalPassword: '123456',
-      inviteCode: newUid,
-      referredBy: 'ADMIN_DEMO',
-      balance: initialBal,
-      frozenBalance: 0,
-      vipLevel: vip,
-      status: 'active',
-      isDemoAccount: true,
-      workPermission: data.workPermission === true,
-      demoWalletAddress: walletAddr,
-      wallet: {
-        walletName: 'TRC-20 Demo Wallet',
-        protocol: 'TRC-20',
-        walletAddress: walletAddr,
-        accountName: cleanUser,
-        boundAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
-      },
-      avatarUrl: '/assets/aistudio/a3.f53cf407_cf3e68d0.png',
-      createdAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
-      todayOrdersCount: 0,
-      todayCompletedCount: 0,
-      todayCommission: 0,
-      completedTasksCount: 0,
-      currentCycleTasks: 0,
-      cycleNumber: 1,
-      cycleApprovedByAdmin: data.workPermission === true,
-      comboOrderStep: 9, // Demo combo at #9, #14, #19, #24
-      isVipAccount: false,
-      isLockedAccount: false,
-      customCombos: [],
-    };
-
-    pendingUserMutationAt.current[String(newUid)] = Date.now();
-    setUsers((prev) => [demoUser, ...prev]);
-
     try {
-      fetch(getApiUrl('/api/users/sync'), {
+      const resp = await fetch(getApiUrl('/api/users/demo'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user: demoUser }),
-      }).catch(() => {});
-    } catch {}
+        body: JSON.stringify({
+          username: cleanUser,
+          password: cleanLoginPassword,
+          withdrawalPassword: cleanWithdrawalPassword,
+          initialBalance: initialBal,
+          demoWalletAddress: walletAddr,
+          workPermission: data.workPermission === true,
+        }),
+      });
+      const result = await resp.json().catch(() => null);
+      if (!resp.ok || !result?.success || !result?.user) {
+        return {
+          success: false,
+          message: result?.message || 'Failed to create demo account.',
+        };
+      }
 
-    logAuditAction(
-      'CREATE_DEMO_ACCOUNT',
-      `Created Demo Account: ${cleanUser} (UID: ${newUid}) with ${initialBal} USDT balance and preset TRC-20 address ${walletAddr}`,
-      newUid
-    );
+      const createdDemo: User = {
+        ...result.user,
+        id: result.user.id || `user_demo_${result.user.uid}`,
+        password: result.user.password || cleanLoginPassword,
+        withdrawalPassword: result.user.withdrawalPassword || cleanWithdrawalPassword,
+        demoWalletAddress: result.user.demoWalletAddress || walletAddr,
+        isDemoAccount: true,
+        isAgentAccount: false,
+        wallet: result.user.wallet || {
+          walletName: 'TRC-20 Demo Wallet',
+          protocol: 'TRC-20',
+          walletAddress: walletAddr,
+          accountName: cleanUser,
+          boundAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
+        },
+      };
 
-    return {
-      success: true,
-      message: `Demo Account "${cleanUser}" (UID: ${newUid}) created successfully!`,
-      user: demoUser,
-    };
+      pendingUserMutationAt.current[String(createdDemo.uid)] = Date.now();
+      setUsers((prev) => [
+        createdDemo,
+        ...prev.filter((u) => String(u.uid) !== String(createdDemo.uid)),
+      ]);
+
+      logAuditAction(
+        'CREATE_DEMO_ACCOUNT',
+        `Created Demo Account: ${cleanUser} (UID: ${createdDemo.uid}) with ${initialBal} USDT balance and preset TRC-20 address ${walletAddr}`,
+        createdDemo.uid
+      );
+
+      return {
+        success: true,
+        message: result.message || `Demo Account "${cleanUser}" (UID: ${createdDemo.uid}) created successfully!`,
+        user: createdDemo,
+      };
+    } catch {
+      return { success: false, message: 'Network error creating demo account.' };
+    }
   };
 
   const createAgentAccount = async (data: {
